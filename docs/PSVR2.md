@@ -5,13 +5,15 @@ GTAVXR runs on PSVR2 with the PC adapter through **SteamVR's OpenXR runtime**. I
 ## Switch between upstream 1.0.5 and the PSVR2 port
 
 1. Install official GTAVXR **1.0.5** for GTA V Legacy. Close GTA and the Suite.
-2. Extract the fork's release ZIP beside the `GTAVXR.exe` you normally open. Double-click **Switch-GTAVXR.bat** and choose **1. Use PSVR2 port**. The switcher shows the exact launcher path and active build before you choose. [Download the PSVR2 switcher](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.1)
+2. Extract the fork's release ZIP beside the `GTAVXR.exe` you normally open. Double-click **Switch-GTAVXR.bat** and choose **1. Use PSVR2 port**. The switcher shows the exact launcher path and active build before you choose. [Download the PSVR2 switcher](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.2)
 3. Start SteamVR and open your usual GTAVXR shortcut. Use your existing Suite profile and select **Play**. The matching rider loads automatically.
 4. To go back, close GTA and the Suite, run the same switcher and choose **2. Restore upstream 1.0.5**. Keep the verified `GTAVXR.upstream-1.0.5.exe.bak` beside your launcher.
 
 The switcher updates one launcher. The port stages its bridge and trainer in a separate runtime folder in the Suite library. It stages the rider for the session and creates zero profile mod entries. Both modes share your ordinary profile, story saves and graphics preferences. If you installed an earlier development bridge or rider manually, restore your original 1.0.5 runtime and disable that rider for a stock comparison.
 
-For a custom location, pass the launcher explicitly, for example `Switch-GTAVXR.bat -Mode Port -Launcher "D:\VR\GTAVXR.exe"`. The other modes are `Upstream` and `Status`. When run without a path, the switcher looks beside the script, then in the standard installed launcher folder, then opens a file picker.
+You can select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
+
+For a custom location, pass the launcher explicitly, for example `Switch-GTAVXR.bat -Mode Port -Launcher "D:\VR\GTAVXR.exe"`. The other modes are `Upstream` and `Status`. When run without a path, the switcher looks beside the script, then at the last file-picker selection, then in the standard installed launcher folder, then opens a file picker.
 
 **Optional CheekyFoveatedDLSS (eye-tracked foveated DLSS):**
 

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Upstream, [Parameter(Mandatory)][string]$TestRoot)
+param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Upstream, [Parameter(Mandatory)][string]$TestRoot, [string]$DevelopmentLauncher)
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath($TestRoot)
 if(Test-Path -LiteralPath $root){throw 'Use a fresh test directory.'}
@@ -37,3 +37,34 @@ try {& $script -Launcher $exe -Mode Port} catch {$refused=$true}
 if(!$refused){throw 'Unknown launcher was accepted.'}
 CheckHash $unknown
 Write-Host 'PASS two switch round trips, repeat selections, status, corrupt backup and unknown launcher.'
+
+$startPort=Join-Path $root 'starting port'
+[void][IO.Directory]::CreateDirectory($startPort)
+$exe=Join-Path $startPort 'GTAVXR.exe'
+Copy-Item -LiteralPath $Upstream -Destination $exe
+& $script -Launcher $exe -Mode Port
+[IO.File]::Move((Join-Path $startPort 'GTAVXR.upstream-1.0.5.exe.bak'),(Join-Path $root 'fixture-backup'))
+& $script -Launcher $exe -Mode Upstream -UpstreamSource $Upstream
+CheckHash $release.upstream
+& $script -Launcher $exe -Mode Port
+CheckHash $release.port
+Write-Host 'PASS released port without backup -> upstream -> port.'
+if ($DevelopmentLauncher) {
+    $dir=Join-Path $root 'starting development'
+    [void][IO.Directory]::CreateDirectory($dir)
+    $exe=Join-Path $dir 'GTAVXR.exe'
+    Copy-Item -LiteralPath $DevelopmentLauncher -Destination $exe
+    $development=(Get-FileHash $exe).Hash
+    $refused=$false
+    try { & $script -Launcher $exe -Mode Upstream -UpstreamSource $DevelopmentLauncher } catch { $refused=$true }
+    if (!$refused) {throw 'Invalid upstream source accepted.'}
+    CheckHash $development
+    & $script -Launcher $exe -Mode Upstream -UpstreamSource $Upstream
+    CheckHash $release.upstream
+    if ((Get-FileHash (Join-Path $dir 'GTAVXR.development-11B04AB4.exe.bak')).Hash -ne $development) {throw 'Original development copy was lost.'}
+    & $script -Launcher $exe -Mode Port
+    CheckHash $release.port
+    & $script -Launcher $exe -Mode Upstream
+    CheckHash $release.upstream
+    Write-Host 'PASS development -> upstream -> port -> upstream, verified backup and wrong-source refusal.'
+}

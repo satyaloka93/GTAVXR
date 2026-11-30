@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([ValidateSet('Menu','Port','Upstream','Status')][string]$Mode='Menu', [string]$Launcher)
+param([ValidateSet('Menu','Port','Upstream','Status')][string]$Mode='Menu', [string]$Launcher, [string]$UpstreamSource)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -13,7 +13,13 @@ function Require-Hash([string]$Path, [string]$Expected) {
 function Pick-Launcher {
     $beside = Join-Path $PSScriptRoot 'GTAVXR.exe'
     $installed = Join-Path $env:LOCALAPPDATA 'Programs\GTAVXR\GTAVXR.exe'
-    foreach ($candidate in @($beside,$installed)) {
+    # A portable copy remembers the target selected in its own file picker.
+    $candidates = @($beside)
+    if (Test-Path -LiteralPath $selection -PathType Leaf) {
+        $saved = [IO.File]::ReadAllText($selection).Trim()
+        if ($saved -and [IO.Path]::IsPathRooted($saved)) { $candidates += $saved }
+    }
+    foreach ($candidate in ($candidates + $installed)) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
     }
     Add-Type -AssemblyName System.Windows.Forms
@@ -22,6 +28,8 @@ function Pick-Launcher {
         $dialog.Title = 'Select the GTAVXR 1.0.5 launcher you normally open'
         $dialog.Filter = 'GTAVXR launcher (GTAVXR.exe)|GTAVXR.exe'
         if ($dialog.ShowDialog() -ne 'OK') { throw 'No launcher selected.' }
+        try { [IO.File]::WriteAllText($selection,$dialog.FileName) }
+        catch { Write-Warning 'Could not remember the launcher path for next time.' }
         return $dialog.FileName
     } finally { $dialog.Dispose() }
 }
@@ -30,7 +38,43 @@ function Read-Mode {
     $hash = Read-Hash $Launcher
     if ($hash -eq $release.upstream) { return 'Upstream' }
     if ($hash -eq $release.port) { return 'Port' }
-    throw "Unrecognized GTAVXR.exe ($hash). Select the official GTAVXR 1.0.5 launcher or this PSVR2 release."
+    if ($hash -eq $developmentHash) { return 'Development' }
+    throw "Unrecognized launcher at $Launcher ($hash). Select upstream 1.0.5, the PSVR2 release or its supported development launcher."
+}
+
+function Save-VerifiedCopy([string]$Source,[string]$Destination,[string]$Expected) {
+    if (Test-Path -LiteralPath $Destination) { Require-Hash $Destination $Expected; return }
+    $stage = $Destination + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [IO.File]::Copy($Source,$stage)
+        Require-Hash $stage $Expected
+        [IO.File]::Move($stage,$Destination)
+    } finally { [IO.File]::Delete($stage) }
+}
+
+function Save-Upstream([string]$ActiveMode) {
+    if (Test-Path -LiteralPath $backup) { Require-Hash $backup $release.upstream; return }
+    if ($ActiveMode -eq 'Upstream') { Save-VerifiedCopy $Launcher $backup $release.upstream; return }
+    if ($UpstreamSource) {
+        Save-VerifiedCopy (Resolve-Path -LiteralPath $UpstreamSource).ProviderPath $backup $release.upstream
+        return
+    }
+    $candidates = @((Join-Path $env:USERPROFILE 'Downloads\GTAVXR-1.0.5\GTAVXR.exe'),
+                    (Join-Path $PSScriptRoot 'GTAVXR.exe'),
+                    (Join-Path $env:LOCALAPPDATA 'Programs\GTAVXR\GTAVXR.exe'))
+    foreach ($source in $candidates) {
+        if ((Test-Path -LiteralPath $source -PathType Leaf) -and (Read-Hash $source) -eq $release.upstream) {
+            Save-VerifiedCopy $source $backup $release.upstream
+            return
+        }
+    }
+    $download = $backup + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        Write-Host 'Getting the official GTAVXR 1.0.5 launcher from LVL-VR on GitHub...'
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri 'https://github.com/LVL-VR/GTAVXR/releases/download/v1.0.5/GTAVXR.exe' -OutFile $download
+        Require-Hash $download $release.upstream
+        [IO.File]::Move($download,$backup)
+    } finally { [IO.File]::Delete($download) }
 }
 
 function Build-Port([string]$Source, [string]$Output) {
@@ -51,6 +95,8 @@ public class GtavxrDeltaDecoder {
     Require-Hash $Output $release.port
 }
 
+$developmentHash = '11B04AB4FAEAFD1B173065770C6F254A0B3FFE4F7DCC69EBFA0803405516B13E'
+$selection = Join-Path $PSScriptRoot 'launcher-path.local.txt'
 $release = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'release.json') | ConvertFrom-Json
 if (!$Launcher) { $Launcher = Pick-Launcher }
 $Launcher = (Resolve-Path -LiteralPath $Launcher).ProviderPath
@@ -75,17 +121,15 @@ $lockPath = Join-Path $folder '.gtavxr-switch.lock'
 $lock = [IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
 try {
     $current = Read-Mode
-    if ($current -eq 'Port') { Require-Hash $backup $release.upstream }
     if ($current -eq $Mode) { Write-Host "Already using $Mode."; return }
     $temp = Join-Path $folder ('.gtavxr-switch-' + [guid]::NewGuid().ToString('N') + '.tmp')
     try {
+        Save-Upstream $current
+        if ($current -eq 'Development') {
+            $developmentBackup = Join-Path $folder 'GTAVXR.development-11B04AB4.exe.bak'
+            Save-VerifiedCopy $Launcher $developmentBackup $developmentHash
+        }
         if ($Mode -eq 'Port') {
-            if (!(Test-Path -LiteralPath $backup)) {
-                [IO.File]::Copy($Launcher,$temp)
-                Require-Hash $temp $release.upstream
-                [IO.File]::Move($temp,$backup)
-            }
-            Require-Hash $backup $release.upstream
             Build-Port $backup $temp
             $expected = $release.port
         } else {

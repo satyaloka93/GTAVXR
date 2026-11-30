@@ -10,7 +10,7 @@ Play GTA V Legacy Story Mode in VR with native stereoscopic rendering, six-degre
 
 ## PSVR2 fork for GTAVXR 1.0.5
 
-Use the Windows switcher to try tracked handlebars, per-bike rider fit and grip-controlled engine haptics with your existing Suite profile. The same switcher restores upstream. [Download the PSVR2 release](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.1) · [Install and ride](docs/PSVR2.md)
+Use the Windows switcher to try tracked handlebars, per-bike rider fit and grip-controlled engine haptics with your existing Suite profile. The same switcher restores upstream. [Download the PSVR2 release](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.2) · [Install and ride](docs/PSVR2.md)
 
 ## Start here
 
