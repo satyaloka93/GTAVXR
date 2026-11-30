@@ -1,13 +1,26 @@
+#include "exe_export_fix.h"
+#include "bike_map_105.h"
+#include "bike_frame_timing.h"
+#include "cheeky_host.h"
 #include "session.h"
 #include "eye_query.h"
 #include "first_image.h"
+#include "test_picture.h"
+#include "rider_image.h"
+#include "bike_body_eye.h"
 #include <memory>
 #include <atomic>
 
 namespace {
 thread_local std::string error_text;
+// Repair the game exe's export directory while the bridge DLL loads (kernel32 only), before the eye-size query or any
+// OpenXR layer can load d3d12.dll. Logged by the first create().
+static const bool gxExportRepairedAtLoad=(gx_exe::load_time_result()=gx_exe::repair_export_directory(),true);
 native_xr::PreopenedXr preopened; // Once per process, before the first SteamVR session.
 struct Bridge {
+    gx_bike::FrameTiming rideTiming;
+    native_xr::TestPicture testPicture;
+    gx_bike::MapHandMask105 bikeMap;
     native_xr::Session xr;
     HANDLE log=INVALID_HANDLE_VALUE;
     // build143 P2 (TWO_FRAMES): calls from DIFFERENT threads serialize briefly (update-thread input/rumble/scope-viewing
@@ -24,6 +37,7 @@ struct Bridge {
 template<class F> int guarded(void*h,F f,bool allow_fault=false,const char*perfPhase147=nullptr) noexcept {
     if(!h){error_text="NULL_BRIDGE";return 1;}auto&b=*static_cast<Bridge*>(h);
     if(b.owner.load()==GetCurrentThreadId()){error_text="REENTRANT_BRIDGE_CALL";return 1;}
+    if (!b.xr.perf147.enabled) perfPhase147=nullptr;
     const long long lockStart147=perfPhase147?native_xr::Perf147::now():0;
     AcquireSRWLockExclusive(&b.lock);b.owner.store(GetCurrentThreadId());
     const long long lockEnd147=perfPhase147?native_xr::Perf147::now():0;
@@ -50,6 +64,11 @@ int GX_CALL create(const GxConfig*c,void**out) noexcept {
         native_xr::demand(b->log!=INVALID_HANDLE_VALUE,"EXCLUSIVE_LOG_CREATE");
         // Return the failed partially initialized handle too, so cleanup never loses ownership.
         auto*p=b.release();*out=p;p->xr.log=[p](const std::string&s){p->write(s);};
+        {const auto fixed=gx_exe::repair_export_directory();const auto&early=gx_exe::load_time_result();   // normally already done at load
+         if(!early.empty()){p->write(early+" at=load");gx_exe::load_time_result().clear();}else if(!fixed.empty())p->write(fixed);}
+        {const auto cheeky=gx_cheeky::start_once();if(!cheeky.empty())p->write(cheeky);}    // before the eye chain loads nvngx_dlss.dll
+        p->xr.rawMapMask=p->bikeMap.enable();
+        p->write(p->xr.rawMapMask ? "BIKE map raw wrist enabled" : "BIKE map stock wrist gate");
         const std::wstring path(c->log_path);const auto directory=path.substr(0,path.find_last_of(L"/\\"));
         wchar_t play[8]={},diagnostic[8]={};
         GetEnvironmentVariableW(L"GTAVXR_USER_PLAY",play,8);GetEnvironmentVariableW(L"GTAVXR_DIAGNOSTIC",diagnostic,8);
@@ -59,21 +78,50 @@ int GX_CALL create(const GxConfig*c,void**out) noexcept {
             if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(&create),&self)&&
                GetModuleFileNameW(self,module,MAX_PATH)<MAX_PATH){std::wstring m(module);p->xr.chainBridgeDir=m.substr(0,m.find_last_of(L"/\\"));}}
         p->xr.perf147.init(false,p->xr.log); // build148: perf telemetry OFF (user closed the performance section)
+        native_xr::arm_rider_image(p->xr,directory);
         if(!p->xr.compact_logging)p->xr.first_image=[p,directory](ID3D11Texture2D*t,unsigned e){native_xr::save_first_image(p->xr,t,e,directory);};
         return guarded(p,[&](Bridge&v){v.xr.initialize(static_cast<ID3D11Device*>(c->d3d_device),c->width,c->height,c->loader_path,&preopened);});
     }catch(const std::exception&e){error_text=e.what();return 1;}catch(...){error_text="CREATE_EXCEPTION";return 1;}
 }
 int GX_CALL begin(void*h,uint64_t generation,GxFrame*out) noexcept {
-    return guarded(h,[&](Bridge&b){native_xr::demand(out&&out->size==sizeof(*out),"FRAME_OUTPUT_SIZE");*out=b.xr.begin(generation);},false,"begin");
+    return guarded(h,[&](Bridge&b){native_xr::demand(out&&out->size==sizeof(*out),"FRAME_OUTPUT_SIZE");*out=b.xr.begin(generation);
+        if(native_xr::bodyAuto.exchange(b.xr.bikeBodyFit)!=b.xr.bikeBodyFit){
+            native_xr::bodyEyeRequest=0;
+            ++native_xr::bodyRevision;
+        }
+        native_xr::bodyMenu=b.xr.panel || b.xr.cheekyMenuOpen || b.xr.state!=XR_SESSION_STATE_FOCUSED;
+        native_xr::bodyHeld=b.xr.barHeld;
+        b.rideTiming.begin(out->id,out->renderable!=0,native_xr::Perf147::now());},false,"begin");
 }
 int GX_CALL compose(const GxFrame*f,const double*camera,double n,double z,GxViews*out) noexcept {
-    try{native_xr::demand(f&&out,"COMPOSE_POINTER");native_xr::compose(*f,camera,n,z,*out);return 0;}
+    try{native_xr::demand(f&&out,"COMPOSE_POINTER");native_xr::compose(*f,camera,n,z,*out);
+        native_xr::record_body_eye(*out); native_xr::record_rider_views(*f,*out);return 0;}
     catch(const std::exception&e){error_text=e.what();return native_xr::transient_compose_error(e.what())?2:1;}catch(...){error_text="COMPOSE_EXCEPTION";return 1;}
 }
 int GX_CALL capture(void*h,uint64_t f,uint64_t g,uint32_t e,void*t) noexcept {
-    return guarded(h,[&](Bridge&b){b.xr.capture(f,g,e,static_cast<ID3D11Texture2D*>(t));});
+    return guarded(h,[&](Bridge&b){
+        if (b.rideTiming.began && e<2) b.rideTiming.eyeStart[e]=native_xr::Perf147::now();
+        b.xr.capture(f,g,e,static_cast<ID3D11Texture2D*>(t));
+        b.testPicture.capture(b.xr,static_cast<ID3D11Texture2D*>(t),e);
+        if (b.rideTiming.began) b.rideTiming.eyeEnd[e]=native_xr::Perf147::now();
+    });
 }
-int GX_CALL finish(void*h,uint64_t f,uint64_t g) noexcept {return guarded(h,[&](Bridge&b){b.xr.finish(f,g);},false,"finish");}
+int GX_CALL finish(void*h,uint64_t f,uint64_t g) noexcept {
+    return guarded(h,[&](Bridge& b) {
+        b.xr.finish(f,g);
+        if (!b.rideTiming.began || b.xr.panel || b.xr.scopePanel.active || b.xr.theatre.active) return;
+        const unsigned mode=native_xr::script_vehicle()==3 ? (b.xr.barHeld ? 2 : 1) : 0;
+        if (!mode && native_xr::seatSeated.load()) return;
+        std::array<double,4> avg{};
+        if (b.rideTiming.record(mode,native_xr::Perf147::now(),double(b.xr.perf147.frequency),avg)) {
+            std::ostringstream msg;
+            msg<<std::fixed<<std::setprecision(2)<<"RIDE frame spans state="<<(mode==2?"gripped":mode==1?"mounted":"foot")
+               <<" samples=16 before_eye0_ms="<<avg[0]<<" between_eyes_ms="<<avg[1]
+               <<" eye_copies_ms="<<avg[2]<<" after_eye1_ms="<<avg[3];
+            b.write(msg.str());
+        }
+    },false,"finish");
+}
 int GX_CALL cancel(void*h) noexcept {return guarded(h,[](Bridge&b){b.xr.finish(0,0,true);},true);}
 int GX_CALL destroy(void*h) noexcept {
     if(!h)return 0;
@@ -134,6 +182,185 @@ extern "C" int GX_CALL GtavxrSetPanelPlacements2(void*h,const GxPanelPlacements2
 }
 extern "C" int GX_CALL GtavxrSetPanelPlacements3(void*h,const GxPanelPlacements*state) noexcept {
     return guarded(h,[&](Bridge&b){native_xr::demand(state,"PANEL_PLACEMENT_POINTER");b.xr.set_panel_placements(*state);});
+}
+// PSVR2 build: GTA's own stealth / low-cover state from the PSVR2 crouch script, every game tick
+// (bits 0-1: 0 standing, 1 stealth, 2 low cover; bit 2: on a bike; bit 3: its driver). No handle: the script only
+// knows this module by name. An older script sends only 0..2.
+extern "C" int GX_CALL GtavxrPsvr2SetCrouch1(int state) noexcept {
+    const int crouch=state&3;native_xr::crouchState=crouch<=2?crouch:0;native_xr::scriptVehicle=(state>>2)&3;
+    native_xr::crouchReportMs=GetTickCount64();return 0;
+}
+// Companion script sample. Copy the complete tick while the script owns its buffer.
+extern "C" int GX_CALL GtavxrPsvr2SetBikeGrips3(int vehicle,uint32_t model,const float* points,const float* arms) noexcept {
+    std::lock_guard<std::mutex> lock(native_xr::bikeReportMutex);
+    auto& report=native_xr::bikeReport;
+    if (vehicle!=report.vehicle || model!=report.model) {
+        const auto nextMount=report.mount+1;
+        report={}; report.mount=nextMount; native_xr::lastBikeMount=nextMount;
+        native_xr::skinVehicle=0;native_xr::bodyEyeRequest=0; native_xr::bodyHeld=0;
+        native_xr::refitBike=0; native_xr::fitGripVehicle=0;
+    }
+    report.vehicle=vehicle;
+    report.tick=GetTickCount64();
+    report.model=model;
+    if (vehicle && points) std::copy_n(points,report.points.size(),report.points.begin());
+    else report.points={};
+    if (vehicle && points && arms) std::copy_n(arms,report.arms.size(),report.arms.begin());
+    else report.arms={};
+    if (!arms || !vehicle) return 0;
+    int contact=vehicle;
+    if (report.tick>=native_xr::bikeContactAfter.load() && native_xr::requestBikeContact.compare_exchange_strong(contact,0)) return 2;
+    return native_xr::requestBikeFace.load()==vehicle ? 1 : 0;
+}
+extern "C" int GX_CALL GtavxrTestPicture1(int request) noexcept {
+    return native_xr::pictureTimer.status(GetTickCount64(),request!=0);
+}
+extern "C" int GX_CALL GtavxrPsvr2RiderImagePending1(int vehicle) noexcept {
+    std::lock_guard<std::mutex> lock(native_xr::bikeReportMutex);
+    const auto& r=native_xr::bikeReport;
+    if(!vehicle || r.vehicle!=vehicle || r.mount==native_xr::capturedHeldMount.load())return 0;
+    if(r.mount!=native_xr::capturedRiderMount.load() || native_xr::bodyHeld.load()==3)return 1;
+    return 2; // wait for the held picture without polling all skeleton landmarks
+}
+// -1 disables a pose, 0 has no fresh eye sample, 1 has a world-space eye midpoint.
+extern "C" int GX_CALL GtavxrPsvr2BikeBodyEye1(int vehicle,int measuring,float* eye,int* revision,int* held) noexcept {
+    using namespace native_xr;
+    if(!vehicle || !eye || !revision || !held)return -1;
+    const auto r=current_bike_report();
+    *revision=bodyRevision.load(); *held=int(bodyHeld.load());
+    if(!seatSeated.load() || r.vehicle!=vehicle || !r.mount || GetTickCount64()-r.tick>150 ||
+       !bodyAuto.load())return -1;
+    fittingRiderMount=r.mount;
+    if(measuring==2 || measuring==3)fittedRiderMount=r.mount;
+    if(measuring==3)measuring=1;
+    bodyEyeRequest=measuring==1 ? r.mount : 0;
+    if(measuring!=1 || bodyMenu.load())return 0;
+    std::lock_guard<std::mutex> lock(bodyEyeMutex);
+    if(bodyEyeMount!=r.mount || GetTickCount64()-bodyEyeTick>100)return 0;
+    std::copy_n(bodyEyeWorld,3,eye);return 1;
+}
+// Centidegrees. A missing fit returns -1. Each bike record identifies its rider model.
+extern "C" int GX_CALL GtavxrPsvr2BikeLean1(unsigned model,unsigned ped,int centidegrees) noexcept {
+    if(!model || !ped || centidegrees>5000)return -1;
+    const auto dir=gx_bike_settings::directory();
+    if(dir.empty())return -1;
+    const auto path=dir+L"\\bike.ini",section=gx_bike_settings::section(model);
+    if(centidegrees<0)return gx_bike_settings::readBodyLean(model,ped);
+    wchar_t value[64];
+    swprintf_s(value,L"%u %d",ped,centidegrees);
+    return WritePrivateProfileStringW(section.c_str(),L"BodyLean1",value,path.c_str()) ? centidegrees : -1;
+}
+extern "C" int GX_CALL GtavxrBikeRidingClip1(unsigned model,unsigned rider,int clip) noexcept {
+    if(!model || !rider || clip< -2 || clip>3)return -1;
+    if(clip==-1)return gx_bike_settings::ridingClip(model,rider);
+    if(clip==-2){
+        if(gx_bike_settings::ridingClip(model,rider)>=0)gx_bike_settings::saveRidingClip(model,rider,-1);
+        return -1;
+    }
+    return gx_bike_settings::saveRidingClip(model,rider,clip) ? clip : -1;
+}
+// The parked eye is in vehicle-local millimetres, so it survives world travel and remount.
+extern "C" int GX_CALL GtavxrBikeSkinAnchor1(unsigned model,unsigned rider,int clip,int* xyz) noexcept {
+    if(!model || !rider || !xyz)return -1;
+    gx_bike_settings::SkinAnchor a;
+    if(clip==-1){
+        if(!gx_bike_settings::loadAnchor(model,rider,a))return -1;
+        xyz[0]=a.x;xyz[1]=a.y;xyz[2]=a.z;return a.clip;
+    }
+    if(clip==-2){
+        if(gx_bike_settings::loadAnchor(model,rider,a))gx_bike_settings::saveAnchor(model,rider,nullptr);
+        return -1;
+    }
+    a={clip,xyz[0],xyz[1],xyz[2]};
+    return gx_bike_settings::saveAnchor(model,rider,&a) ? clip : -1;
+}
+extern "C" int GX_CALL GtavxrBikeApproach1(int vehicle,float* xyz) noexcept {
+    using namespace native_xr;
+    std::lock_guard<std::mutex> lock(approachMutex);
+    if(!xyz || !vehicle || vehicle!=barApproach.vehicle || GetTickCount64()-barApproach.tick>110)return 0;
+    approachReaderVehicle=vehicle;approachReadTick=GetTickCount64();
+    std::copy_n(barApproach.delta,6,xyz);
+    return int(barApproach.mask&3);
+}
+extern "C" void GX_CALL GtavxrBikeEngine1(int running) noexcept {
+    native_xr::engineRunningTick.store(running ? GetTickCount64() : 0);
+}
+// Lease the two rendered wrist overrides only while the script owns a fitted rider mesh.
+extern "C" int GX_CALL GtavxrBikeSkinHands1(int vehicle,int enable,float* positions) noexcept {
+    using namespace native_xr;
+    std::lock_guard<std::mutex> lock(skinHandMutex);
+    if(!enable){if(skinVehicle.load()==vehicle)skinVehicle=0;return 0;}
+    const auto r=current_bike_report();
+    const auto now=GetTickCount64();
+    if(!positions || !vehicle || r.vehicle!=vehicle || now-r.tick>150 || !bodyAuto.load() || !seatSeated.load())return -1;
+    if(skinVehicle.load()!=vehicle || now-skinLease>110)skinHandMask=0;
+    skinVehicle=vehicle;skinLease=now;
+    if(now-skinHandTick>110)return 0;
+    std::copy_n(skinHands,32,positions);return int(skinHandMask);
+}
+static int reportBikeFace(int vehicle,uint32_t model,int eyes,float x,float y,float z,bool world,double pivotZ,double shoulderZ) noexcept {
+    std::lock_guard<std::mutex> lock(native_xr::bikeReportMutex);
+    auto& r=native_xr::bikeReport;
+    if (!vehicle || native_xr::requestBikeFace.load()!=vehicle || vehicle!=r.vehicle || model!=r.model ||
+        GetTickCount64()-r.tick>150 || (world ? !std::isfinite(shoulderZ) : !(r.arms[3]>0 && r.arms[7]>0))) return 0;
+    const auto& s=r.arms;
+    const auto& b=r.points;
+    const double span=std::hypot(b[0]-b[3],b[1]-b[4],b[2]-b[5]);
+    if (!(span>.20 && span<1.8)) return 0;
+    r.face=gx_bike_settings::fromBones(x-.5*(b[0]+b[3]),y-.5*(b[1]+b[4]),z-.5*(b[2]+b[5]),
+        x-.5*(s[0]+s[4]),y-.5*(s[1]+s[5]),z-.5*(s[2]+s[6]),std::hypot(s[0]-s[4],s[1]-s[5],s[2]-s[6]),eyes!=0,0,0,0);
+    const double shoulderSpan=std::hypot(s[0]-s[4],s[1]-s[5],s[2]-s[6]);
+    r.worldEyeZ=pivotZ+(eyes ? 0. : .18*shoulderSpan);
+    r.worldShoulderZ=shoulderZ;
+    r.worldSample=world;
+    r.worldLandmarks=world && std::isfinite(shoulderZ) && r.worldEyeZ-shoulderZ>.055 && r.worldEyeZ-shoulderZ<.5;
+    r.faceTick=GetTickCount64();
+    r.facialEyes=eyes!=0;
+    return 0;
+}
+extern "C" int GX_CALL GtavxrPsvr2SetBikeFace1(int v,uint32_t m,int e,float x,float y,float z) noexcept {
+    return reportBikeFace(v,m,e,x,y,z,false,0,0);
+}
+extern "C" int GX_CALL GtavxrPsvr2SetBikeFace2(int v,uint32_t m,int e,float x,float y,float z,float pivotZ,
+        float shoulderZ,float,float,float) noexcept {
+    return reportBikeFace(v,m,e,x,y,z,true,pivotZ,shoulderZ);
+}
+extern "C" int GX_CALL GtavxrPsvr2RefitBike1(uint32_t model) noexcept {
+    std::lock_guard<std::mutex> lock(native_xr::bikeReportMutex);
+    const auto& report=native_xr::bikeReport;
+    if (!model || report.model!=model || !report.vehicle) return 0;
+    ++native_xr::bodyRevision;
+    native_xr::refitBike=report.vehicle;
+    return 1;
+}
+extern "C" int GX_CALL GtavxrPsvr2FitGripCenter1(uint32_t model,int enable) noexcept {
+    std::lock_guard<std::mutex> lock(native_xr::bikeReportMutex);
+    const auto& report=native_xr::bikeReport;
+    if (!model || model!=report.model || !report.vehicle) return 0;
+    native_xr::fitGripVehicle=enable ? report.vehicle : 0;
+    return 1;
+}
+extern "C" int GX_CALL GtavxrPsvr2SetBikeGrips2(int vehicle,uint32_t model,const float* points) noexcept {
+    return GtavxrPsvr2SetBikeGrips3(vehicle,model,points,nullptr);
+}
+extern "C" int GX_CALL GtavxrPsvr2SetBikeGrips1(int vehicle,const float* points) noexcept {
+    return GtavxrPsvr2SetBikeGrips2(points ? vehicle : 0,0,points);
+}
+extern "C" uint32_t GX_CALL GtavxrPsvr2BikeModel1() noexcept {
+    // Trainer editing may pause simulation. The script clears identity on dismount
+    // and shutdown; only live steering needs the 150 ms marker expiry.
+    const auto r=native_xr::current_bike_report();
+    return r.vehicle ? r.model : 0;
+}
+extern "C" int GX_CALL GtavxrPsvr2SetBikeContact1(int vehicle,int valid,const float* errors) noexcept {
+    std::lock_guard<std::mutex> lock(native_xr::bikeReportMutex);
+    auto& report=native_xr::bikeReport;
+    if (vehicle && report.vehicle==vehicle && errors) {
+        report.contactTick=GetTickCount64();
+        report.contactMask=unsigned(valid)&3;
+        std::copy_n(errors,report.palmError.size(),report.palmError.begin());
+    }
+    return 0;
 }
 // build167 item 4: the head inside a wall, 0 = clear .. 1 = black world (sent every frame while dark)
 extern "C" int GX_CALL GtavxrSetViewFade1(void*h,float alpha) noexcept {

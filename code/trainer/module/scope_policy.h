@@ -14,7 +14,11 @@ enum Feature { Ordinary,TotalCash,MaxAllStats,InputModel,FrontView,HeadFeatures,
  Digiscanner,Briefcase,RopeGun,MagnetGun,ExtinguisherFlamethrower,ForgeGun,
  GravityGun,LightGun,TriggerFxGun,KaboomGun,BulletGun,PedGun,ObjectGun,
  VehicleGun,ObjectAndVehicleGun,SystemClock,SyncSystemClock,
- Language,Theme,ColourSelector,ResetToggles,ResetAllCheats,StoryCashCharacter,StoryModeSeparator,NumericEditorStep,WaterHack };
+ Language,Theme,ColourSelector,ResetToggles,ResetAllCheats,StoryCashCharacter,StoryModeSeparator,NumericEditorStep,WaterHack
+#ifdef GTAVXR_PSVR2_TRAINER
+ ,Psvr2Setting
+#endif
+ };
 enum Flag { KeyboardInput=1u,SavedOrRemembered=2u,Alpha=4u };
 enum Decision { Keep,ExcludeSection,ExcludeFeature,ExcludeKeyboard,ExcludeSaved,ExcludeAlpha };
 struct Item {Origin origin;Section section;Feature feature;unsigned flags;};
@@ -46,6 +50,9 @@ inline Decision decide(const Item&i){
  if(i.origin==Weapons&&i.feature>=Digiscanner&&i.feature<=ObjectAndVehicleGun)return ExcludeFeature;
  if(i.origin==Time&&(i.feature==SystemClock||i.feature==SyncSystemClock))return ExcludeFeature;
  if(i.origin==Settings&&i.section==SettingsRoot){
+#ifdef GTAVXR_PSVR2_TRAINER
+  if(i.feature==Psvr2Setting)return Keep;
+#endif
   return i.feature==Language||i.feature==Theme||i.feature==ColourSelector||i.feature==ResetToggles||i.feature==ResetAllCheats?Keep:ExcludeFeature;
  }
  return Keep;

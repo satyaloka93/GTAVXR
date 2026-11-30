@@ -31,3 +31,22 @@ EXPORTS
     GtavxrSetScopePanel1 @30
     GtavxrSetViewFade1 @31
     GtavxrComposeTheatre1 @32
+    GtavxrPsvr2SetCrouch1 @33
+    GtavxrPsvr2SetBikeGrips1 @34
+    GtavxrPsvr2SetBikeContact1 @35
+    GtavxrPsvr2SetBikeGrips2 @36
+    GtavxrPsvr2BikeModel1 @37
+    GtavxrPsvr2SetBikeGrips3 @38
+    GtavxrPsvr2SetBikeFace1 @39
+    GtavxrPsvr2SetBikeFace2 @40
+    GtavxrPsvr2RefitBike1 @41
+    GtavxrPsvr2FitGripCenter1 @42
+    GtavxrPsvr2RiderImagePending1 @43
+    GtavxrPsvr2BikeBodyEye1 @44
+    GtavxrPsvr2BikeLean1 @45
+    GtavxrTestPicture1 @46
+    GtavxrBikeRidingClip1 @47
+    GtavxrBikeSkinHands1 @48
+    GtavxrBikeSkinAnchor1 @49
+    GtavxrBikeApproach1 @50
+    GtavxrBikeEngine1 @51

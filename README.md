@@ -8,6 +8,10 @@ Play GTA V Legacy Story Mode in VR with native stereoscopic rendering, six-degre
 
 [Download GTAVXR](https://github.com/LVL-VR/GTAVXR/releases/latest) · [Install, update or remove](docs/INSTALLATION.md) · [VR controls](docs/VR_CONTROLS.md)
 
+## PSVR2 fork for GTAVXR 1.0.5
+
+Use the Windows switcher to try tracked handlebars, per-bike rider fit and grip-controlled engine haptics with your existing Suite profile. The same switcher restores upstream. [Download the PSVR2 release](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.1) · [Install and ride](docs/PSVR2.md)
+
 ## Start here
 
 - **First installation.** Use the GTA V Legacy folder containing **GTA5.exe**. Install from the Suite, select the OpenXR runtime for your connection, and choose a Story save. For your first VR session, start at **Franklin and Lamar** or later. [Installation](docs/INSTALLATION.md) · [First session](docs/FIRST_SESSION.md)

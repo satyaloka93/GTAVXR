@@ -5,6 +5,9 @@
 #include "page_registry.h"
 #include "presentation_encode.h"
 #include "settings_pages.h"
+#ifdef GTAVXR_PSVR2_TRAINER
+#include "psvr2_settings.h"
+#endif
 #include "appearance_ini.h"
 #include "theme_ini.h"
 #include "story_cash.h"
@@ -70,7 +73,11 @@ enum Page { Main=0,PlayerPage=1,CashCharacters=2,CashMichael=3,CashFranklin=4,Ca
  CustomsLights=64,CustomsEngineSound=65,CustomsEngineSoundItems=66,
  SpawnSettingsPage=67,FunnyPage=68,SpawnDlcPage=69,SpawnDlcItemsPage=70,
  WeaponIndivsPage=71,WeaponCategoryPage=72,WeaponItemPage=73,WeaponModsPage=74,WeaponParachutePage=75,WeaponSmokePage=76,
- WeaponFavouritesPage=77,WeaponLoadoutsPage=78,WeaponLoadoutPage=79,WeaponLaserPage=80,WeaponLaserColourPage=81,TeleportBlipsPage=82 };
+ WeaponFavouritesPage=77,WeaponLoadoutsPage=78,WeaponLoadoutPage=79,WeaponLaserPage=80,WeaponLaserColourPage=81,TeleportBlipsPage=82
+#ifdef GTAVXR_PSVR2_TRAINER
+ ,BikeSettingsPage=83
+#endif
+ };
 static unsigned modelGroup=0;
 namespace SUB {enum {CLOCK=ClockExcluded};}
 static void nullFunc(){}
@@ -310,8 +317,19 @@ static bool cloningPage(void*,Transport&m){
 // close stops the Player abilities (host restores its captures) before releasing owned clones.
 static bool releaseClonesOnClose(void*){const bool stopped=abilities.release();const bool released=clones.release();
  vehicleSpawner.suspend();weaponOptions.suspend();teleportPages.suspend();const bool vehicle=vehicleOptions.release();return stopped&&released&&vehicle;}
+#ifdef GTAVXR_PSVR2_TRAINER
+static bool bikeSettingsPage(void*,Transport&m){
+ static Psvr2Settings settings;
+ if(!settings.draw(m))showActionMessage("Could not save the bike setting.");
+ return true;
+}
+#endif
 static bool settingsPage(void*,Transport&m){
  const SettingsPageResult result=sharedAppearancePage(m,appearance);dirty=dirty||result.changed;
+#ifdef GTAVXR_PSVR2_TRAINER
+ m.add("Bike & Vehicle Settings",ActionRow,"",BikeSettingsPage,0,Psvr2Setting);
+ Psvr2Settings::testPicture(m);
+#endif
  if(result.route==SettingsThemes)stack.enter(ThemesPage,pages);
  else if(result.route==SettingsColours)stack.enter(ColoursPage,pages);
  else if(result.route==SettingsResetToggles||result.route==SettingsResetAll){
@@ -329,6 +347,9 @@ static bool coloursPage(void*,Transport&m){
 static bool colourPage(void*,Transport&m){dirty=sharedColourPage(m,style,colourRole)||dirty;return true;}
 static bool registerPages(){
  if(registered)return true;const PageRegistration entries[]={
+#ifdef GTAVXR_PSVR2_TRAINER
+  {BikeSettingsPage,"SETTINGS_PSVR2_BIKE",bikeSettingsPage},
+#endif
   {Main,"MAINMENU",mainPage},{PlayerPage,"PLAYEROPS",playerPage},{CashCharacters,"SPSTATMANAGER",cashCharacters},
   {CashMichael,"SPSTATMANAGER_MICHAEL",cashPage},{CashFranklin,"SPSTATMANAGER_FRANKLIN",cashPage},{CashTrevor,"SPSTATMANAGER_TREVOR",cashPage},
   {TimePage,"TIMEOPS",timePage},{SettingsPage,"SETTINGS",settingsPage},{ThemesPage,"SETTINGS_THEMES",themesPage},

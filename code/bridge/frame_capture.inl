@@ -68,6 +68,7 @@
         }
         XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};check(perf147.cpu("xrReleaseSwapchainImage",[&](){return api.ReleaseSwapchainImage(eye.swap,&ri);}),"ReleaseImage");
         eye.acquired=eye.waited=false;++copied;
+        if(rider_image && !flat && !theatre.active)rider_image(source,e);
     }
     void release_frame_images(){
         // A timed-out acquired image must finish waiting before release. No copy on cleanup.

@@ -2,6 +2,8 @@
 Eye wristEye;uint64_t wristFrame=0,wristHandFrame=0;unsigned wristWidth=0,wristHeight=0;
 GxPose wristGrip{};bool wristHandValid=false;
 static constexpr unsigned WristExtent=1024;
+int64_t wristCopyTime=0;
+unsigned wristSourceX=0,wristSourceY=0;
 void capture_wrist(const GxWristCapture&r,ID3D11Texture2D*source){
     demand(!fault&&begun&&visible&&!panel&&source&&r.size==sizeof(r)&&r.version==1&&
         r.frame==frame&&r.generation==generation&&wristFrame!=frame,"WRIST_FRAME");
@@ -10,6 +12,15 @@ void capture_wrist(const GxWristCapture&r,ID3D11Texture2D*source){
         r.width<=sd.Width-r.x&&r.height<=sd.Height-r.y&&sd.ArraySize==1&&sd.MipLevels==1&&sd.SampleDesc.Count==1&&
         (sd.Format==DXGI_FORMAT_B8G8R8A8_UNORM||sd.Format==DXGI_FORMAT_B8G8R8A8_TYPELESS||sd.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB),"WRIST_SOURCE");
     ComPtr<ID3D11Device>owner;source->GetDevice(&owner);demand(owner.Get()==device.Get(),"WRIST_DEVICE");
+    // Re-submit the released image with this frame's panel pose between map
+    // uploads. Only reuse it when the game actually supplied a live map for this frame.
+    const int64_t display=timing.predictedDisplayTime;
+    if (script_vehicle()==3 && wristEye.swap && wristFrame+1==frame &&
+        display>wristCopyTime && display-wristCopyTime<33000000 &&
+        r.x==wristSourceX && r.y==wristSourceY && r.width==wristWidth && r.height==wristHeight) {
+        wristFrame=frame;
+        return;
+    }
     if(!wristEye.swap){
         XrSwapchainCreateInfo sw{XR_TYPE_SWAPCHAIN_CREATE_INFO};sw.usageFlags=XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT|XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
         sw.format=selected_format;sw.sampleCount=1;sw.width=sw.height=WristExtent;sw.faceCount=sw.arraySize=sw.mipCount=1;
@@ -29,6 +40,7 @@ void capture_wrist(const GxWristCapture&r,ID3D11Texture2D*source){
     D3D11_BOX box{r.x,r.y,0,r.x+r.width,r.y+r.height,1};
     perf147.gpu(context.Get(),"wrist_copy",-1,0,[&](){swap_copy(target,source,0,0,&box,true);});context->Flush();health("wrist_copy");
     XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};check(perf147.cpu("xrReleaseSwapchainImage",[&](){return api.ReleaseSwapchainImage(wristEye.swap,&release);}),"WristRelease");
+    wristCopyTime=display;wristSourceX=r.x;wristSourceY=r.y;
     wristEye.acquired=wristEye.waited=false;wristFrame=frame;wristWidth=r.width;wristHeight=r.height;
     if(frame<=5||frame%120==0)log("WRIST frame="+std::to_string(frame)+" generation="+std::to_string(generation)+" rect="+std::to_string(r.x)+","+std::to_string(r.y)+","+std::to_string(r.width)+","+std::to_string(r.height));
 }
@@ -52,5 +64,5 @@ void close_wrist(){
         demand(perf147.cpu("xrWaitSwapchainImage",[&](){return api.WaitSwapchainImage(wristEye.swap,&wait);})==XR_SUCCESS,"WRIST_CLEANUP_WAIT");wristEye.waited=true;}
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};check(perf147.cpu("xrReleaseSwapchainImage",[&](){return api.ReleaseSwapchainImage(wristEye.swap,&release);}),"WristCleanupRelease");wristEye.acquired=wristEye.waited=false;}
     if(wristEye.swap){wristEye.images.clear();check(api.DestroySwapchain(wristEye.swap),"DestroyWrist");wristEye.swap={};}
-    wristFrame=wristHandFrame=0;wristHandValid=false;
+    wristCopyTime=0;wristFrame=wristHandFrame=0;wristHandValid=false;
 }

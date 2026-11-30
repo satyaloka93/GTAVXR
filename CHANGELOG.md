@@ -1,5 +1,11 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.1
+
+- Toggle each hand onto its handlebar, steer with both hands and adjust steering sensitivity in Trainer. Engine haptics follow stereo audio for each latched hand.
+- Fit the rider to the cockpit view with per-model adjustments. Bagger and Avarus have individual grip corrections. Trainer can take a stereo test picture on a ten-second delay.
+- Switch the existing 1.0.5 launcher between upstream and the port. The port stages its rider automatically on Play. [Switcher and controls](docs/PSVR2.md)
+
 ## 1.0.5
 
 1.0.4 was a test candidate and was not published. Its changes are listed here with the 1.0.5 fixes.

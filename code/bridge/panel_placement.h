@@ -81,6 +81,15 @@ inline GxPose relative(const GxPose&anchor,const GxPose&world){
 inline GxPose buttonsBesideMap(const GxPose&map,double wristScale){
     const GxPose o={(.14+BUTTONS_WIDTH/2+.01)*wristScale,0,.004,0,0,0,1};return compose(map,o);
 }
+inline GxPose withAxes(const GxPose& origin,const double* x,const double* y,const double* f){
+    // rotation matrix columns x, y, f(=z) -> quaternion
+    const double m00=x[0],m11=y[1],m22=f[2],tr=m00+m11+m22;GxPose out=origin;
+    if(tr>0){const double s=sqrt(tr+1)*2;out.qw=.25*s;out.qx=(y[2]-f[1])/s;out.qy=(f[0]-x[2])/s;out.qz=(x[1]-y[0])/s;}
+    else if(m00>m11&&m00>m22){const double s=sqrt(1+m00-m11-m22)*2;out.qw=(y[2]-f[1])/s;out.qx=.25*s;out.qy=(y[0]+x[1])/s;out.qz=(f[0]+x[2])/s;}
+    else if(m11>m22){const double s=sqrt(1+m11-m00-m22)*2;out.qw=(f[0]-x[2])/s;out.qx=(y[0]+x[1])/s;out.qy=.25*s;out.qz=(f[1]+y[2])/s;}
+    else{const double s=sqrt(1+m22-m00-m11)*2;out.qw=(x[1]-y[0])/s;out.qx=(f[0]+x[2])/s;out.qy=(f[1]+y[2])/s;out.qz=.25*s;}
+    return normalized(out);
+}
 // The quad's front (+Z) towards the head, its up as close to LOCAL +Y as possible (readable, no roll).
 inline GxPose faceHead(const GxPose&panel,const GxPose&head){
     double f[3]={head.x-panel.x,head.y-panel.y,head.z-panel.z};const double n=sqrt(f[0]*f[0]+f[1]*f[1]+f[2]*f[2]);
@@ -89,12 +98,6 @@ inline GxPose faceHead(const GxPose&panel,const GxPose&head){
     double x[3]={up[1]*f[2]-up[2]*f[1],up[2]*f[0]-up[0]*f[2],up[0]*f[1]-up[1]*f[0]};
     const double xn=sqrt(x[0]*x[0]+x[1]*x[1]+x[2]*x[2]);if(!(xn>1e-6))return panel;for(unsigned c=0;c<3;++c)x[c]/=xn;
     const double y[3]={f[1]*x[2]-f[2]*x[1],f[2]*x[0]-f[0]*x[2],f[0]*x[1]-f[1]*x[0]};
-    // rotation matrix columns x, y, f(=z) -> quaternion
-    const double m00=x[0],m11=y[1],m22=f[2],tr=m00+m11+m22;GxPose out=panel;
-    if(tr>0){const double s=sqrt(tr+1)*2;out.qw=.25*s;out.qx=(y[2]-f[1])/s;out.qy=(f[0]-x[2])/s;out.qz=(x[1]-y[0])/s;}
-    else if(m00>m11&&m00>m22){const double s=sqrt(1+m00-m11-m22)*2;out.qw=(y[2]-f[1])/s;out.qx=.25*s;out.qy=(y[0]+x[1])/s;out.qz=(f[0]+x[2])/s;}
-    else if(m11>m22){const double s=sqrt(1+m11-m00-m22)*2;out.qw=(f[0]-x[2])/s;out.qx=(y[0]+x[1])/s;out.qy=.25*s;out.qz=(f[1]+y[2])/s;}
-    else{const double s=sqrt(1+m22-m00-m11)*2;out.qw=(x[1]-y[0])/s;out.qx=(f[0]+x[2])/s;out.qy=(f[1]+y[2])/s;out.qz=.25*s;}
-    return normalized(out);
+    return withAxes(panel,x,y,f);
 }
 }  // namespace gx_panel

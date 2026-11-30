@@ -16,6 +16,9 @@ enum Icon { NoIcon,StatusDot,TickIcon,CrossIcon,BoxTickIcon,BoxCrossIcon,BoxBlan
 struct Row {std::string label,value,help;Kind kind;int submenu;bool enabled,iconCondition;
  Icon iconTrue,iconFalse;float rotationTrue,rotationFalse;
  // Vehicle Spawner preview sprite for the selected row (empty dictionary = "No preview available").
+#ifdef GTAVXR_PSVR2_TRAINER
+ float slider=-1.f;
+#endif
  bool preview;std::string previewDict,previewTexture;
  Row():kind(ActionRow),submenu(-1),enabled(true),iconCondition(false),iconTrue(NoIcon),iconFalse(NoIcon),rotationTrue(0),rotationFalse(0),preview(false){}
 };

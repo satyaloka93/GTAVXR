@@ -14,3 +14,8 @@ python reproduce_trainer.py --output out --vcvars 'C:/path/to/vcvars64.bat'
 The script verifies `out/gtavxr_trainer.dll` against the release SHA-256.
 To build a local revision, call `build_trainer.cmd` with the module directory,
 the pugixml directory, a new output directory and `vcvars64.bat`.
+
+For the PSVR2 Trainer with bike controls, build on Windows x64 with
+`build_psvr2_trainer.cmd <fresh-output-directory> <path-to-vcvars64.bat>`. The matching
+bridge reads steering sensitivity, riding-view alignment, height and forward position from
+`%LOCALAPPDATA%\GTAVXR-PSVR2\bike.ini`.

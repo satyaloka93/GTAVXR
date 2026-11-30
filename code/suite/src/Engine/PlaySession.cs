@@ -269,7 +269,7 @@ namespace GtavxrSuite {
                 layer.Apply(v,mods.Where(m=>m.kind!="script").ToList(),(what,d,t)=>Step(progress,"game",d,t),!v.embedded_release);
                 if(!v.embedded_release)MaterializeRuntime(v);
                 if(v.replaces!=null&&v.replaces.Count>0){r.swaps=v.replaces;r.swapped=true;Save(r);SwapIn(r,progress);}
-                r.script_host=v.script_host=="switch"&&mods.Any(m=>m.kind=="script");
+                r.script_host=(v.script_host=="switch"&&mods.Any(m=>m.kind=="script")) || Psvr2Release.Enabled(v);
                 SetAside(r);
                 if(r.script_host)StageAsi(r,p,mods.Where(m=>m.kind=="script").ToList());
                 if(r.script_host)StageScripts(r,p,v,mods.Where(m=>m.kind=="script").ToList());
@@ -362,7 +362,7 @@ namespace GtavxrSuite {
 
         // Bridge, trainer and collector live in the Suite (one folder per version); GTAVXR_BRIDGE_PATH points there.
         public string RuntimeDir(VersionManifest v){
-            return v.embedded_release?RuntimeRoot(v):MaterializeRuntime(v);
+            return v.embedded_release?Psvr2Release.Runtime(RuntimeRoot(v),v,blobs):MaterializeRuntime(v);
         }
         private string RuntimeRoot(VersionManifest v){return SafeFs.Under(env.DataRoot,"runtime/"+v.id);}
         private string MaterializeRuntime(VersionManifest v){
@@ -503,6 +503,7 @@ namespace GtavxrSuite {
             if(v.embedded_release&&EmbeddedRelease.HasSessionFixes(v.id)) RecordDisplaySettings(r,"before");
             var psi=new ProcessStartInfo(exe,ProcessText.Join(args)){UseShellExecute=false,WorkingDirectory=game,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
             var envv=psi.EnvironmentVariables;
+            Psvr2Release.Configure(v,envv);
             foreach(string k in new[]{"GX_DEV_ROOT","SIMXR_DATA_DIR","GTAVXR_DIAGNOSTIC","GTAVXR_SCRIPTS_PATH","GTAVXR_LOADER_PATH","GTAVXR_VR_SETTINGS","GTAVXR_SESSIONS_ROOT","GTAVXR_DLSS_DIR","GTAVXR_STEAMVR_BOOTSTRAP"})
                 if(envv.ContainsKey(k))envv.Remove(k);
             envv["XR_RUNTIME_JSON"]=r.runtime_manifest??env.OpenXrManifest;envv["GTAVXR_USER_PLAY"]="1";envv["GTAVXR_SESSION_DIR"]=native;
@@ -832,6 +833,7 @@ namespace GtavxrSuite {
                 if(placed.Any(x=>String.Equals(x.path,f.path,StringComparison.OrdinalIgnoreCase)))throw new InvalidDataException("SCRIPT_FILE_TWICE: "+f.path);
                 placed.Add(f);
             }
+            Psvr2Release.Place(v,placed,blobs,SessionDir(r.id));
             r.scripts_placed=placed;r.scripts_aside="scripts.gtavxr-"+r.id;r.scripts_retail_present=Directory.Exists(live);Save(r);
             if(r.scripts_retail_present)Directory.Move(live,SafeFs.Under(game,r.scripts_aside));
             r.scripts_staged=true;Save(r);

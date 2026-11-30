@@ -198,7 +198,7 @@ struct Forwarder {
 };
 inline bool NgxGood(int r) { return NgxOk(r) && r != GX_FWD_EXCEPTION && r != GX_FWD_NO_EXPORT && r != GX_FWD_NOT_LOADED && r != GX_FWD_BAD_ARGUMENT; }
 
-struct CaptureConstants { float relFromClip[16]; float prevClipFromRel[16]; float size[2]; float jitter[2]; uint32_t reset, pad[3]; };
+struct CaptureConstants { float relFromClip[16]; float prevClipFromRel[16]; float size[2]; float jitter[2]; uint32_t reset; float nearZeroMetres; uint32_t nearMode, pad; };
 
 class Chain {
 public:
@@ -210,12 +210,20 @@ public:
     bool timing = false;           // developer mode readings (GPU ms per stage)
 
     bool active() const { return configured_; }
+    // COM identity of the D3D12 resource DLSS SR writes for this eye (as Cheeky's canonical_identity) and its size.
+    bool output_identity(unsigned e, uint64_t& id, uint32_t& w, uint32_t& h) const {
+        if (!configured_ || e > 1 || !eyes_[e].out12) return false;
+        IUnknown* u = nullptr;
+        if (FAILED(eyes_[e].out12->QueryInterface(IID_PPV_ARGS(&u))) || !u) return false;
+        id = uint64_t(reinterpret_cast<uintptr_t>(u)); u->Release(); w = ow_; h = oh_; return true;
+    }
     uint32_t render_width() const { return rw_; }
     uint32_t render_height() const { return rh_; }
 
     // 0 = NR/SR ready, 1 = runs as the D3D11 bilinear blit (reason logged); throws only when even the blit cannot exist
     int configure(ID3D11Device* d, ID3D11DeviceContext* c, const GxEyeChainConfig& k, const std::wstring& dataDir, const std::wstring& bridgeDir)
     {
+        bridgeDir_ = bridgeDir; nearReadCountdown_ = 0;
         Need(!configured_ && d && c && k.render_width && k.render_height && k.output_width && k.output_height &&
              k.render_width <= k.output_width && k.render_height <= k.output_height && k.upscale < gx_eye_chain::UPSCALE_COUNT && k.neural_intensity <= 100,
              "chain_config");
@@ -321,6 +329,8 @@ private:
     Forwarder sr_, nr_; Eye eyes_[2]; Blitter blit_;
     GxEyeGuides pending_{}; ComPtr<ID3D11Resource> pendingDepth_; bool pendingSet_ = false, pendingHas_ = false;
     bool configured_ = false, srOn_ = false, nrReady_ = false, nrWanted_ = false, nrTried_ = false;
+    unsigned histTotal_ = 0, histReset_ = 0, histGame_ = 0, histStale_ = 0;
+    int nearReadCountdown_ = 0; float nearZeroMetres_ = 0; unsigned nearMode_ = 0; std::wstring bridgeDir_;
     uint32_t rw_ = 0, rh_ = 0, ow_ = 0, oh_ = 0, upscale_ = 0, intensity_ = 50, compare_ = 0, state_ = gx_eye_chain::NATIVE, faultStage_ = 0;
     long faultCode_ = 0; std::string reason_, nrNote_; std::wstring dataDir_, dlssDir_, forwarderDir_; double ms_[4] = {};
     gx_eye_chain_log::PairLog pairLog_;   // diagnostic only
@@ -370,8 +380,12 @@ private:
         D3D11_BUFFER_DESC b{}; b.ByteWidth = sizeof(CaptureConstants); b.Usage = D3D11_USAGE_DEFAULT; b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         Hr(device_->CreateBuffer(&b, NULL, &captureCb_), "capture_constants");
         // D3D12 on the game's adapter, loaded only here (the native path never touches d3d12.dll)
-        HMODULE d3d12 = LoadLibraryW(L"d3d12.dll");
-        if(!d3d12) throw Error{"d3d12_dll", static_cast<long>(HRESULT_FROM_WIN32(GetLastError()))};
+        // A host that restricted its DLL search path (SetDefaultDllDirectories) cannot find d3d12.dll by name;
+        // retry from System32 and keep the first Win32 error for the fallback log line.
+        HMODULE d3d12 = LoadLibraryW(L"d3d12.dll"); const DWORD loadError = d3d12 ? 0 : GetLastError();
+        if(!d3d12) d3d12 = LoadLibraryExW(L"d3d12.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!d3d12) throw Error{"d3d12_dll", (long)(loadError ? loadError : GetLastError())};
+        if(loadError) say("EYE_CHAIN d3d12_dll system32_retry win32=" + std::to_string(loadError));
         auto create12 = reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(GetProcAddress(d3d12, "D3D12CreateDevice")); Need(create12 != nullptr, "d3d12_entry");
         ComPtr<IDXGIDevice> dx; ComPtr<IDXGIAdapter> adapter; Hr(device_.As(&dx), "dxgi_device"); Hr(dx->GetAdapter(&adapter), "dxgi_adapter");
         Hr(create12(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev12_)), "d3d12_device");
@@ -481,9 +495,33 @@ private:
         // history: fresh guides of this eye and pair, and no reset
         const bool fresh = pendingHas_ && pending_.eye == eyeIndex && pending_.generation == generation && pending_.render_width == rw_ && pending_.render_height == rh_;
         const bool reset = !fresh || pending_.reset || !e.history;
+        // History diagnostics: how often DLSS starts without history, and why (game reset = cut/jump/generation gap
+        // decided by the game side; stale = guides not for this eye/pair/size). One line per 900 evaluations.
+        ++histTotal_; if(reset) { ++histReset_; if(!fresh) ++histStale_; else if(pending_.reset) ++histGame_; }
+        if(histTotal_ >= 900) {
+            say("EYE_CHAIN history evaluations=" + std::to_string(histTotal_) + " reset=" + std::to_string(histReset_) +
+                " game_reset=" + std::to_string(histGame_) + " stale=" + std::to_string(histStale_));
+            histTotal_ = histReset_ = histGame_ = histStale_ = 0;
+        }
         CaptureConstants k{};
         if(fresh) { memcpy(k.relFromClip, pending_.rel_from_clip, 64); memcpy(k.prevClipFromRel, pending_.prev_clip_from_rel, 64); k.jitter[0] = pending_.jitter_px[0]; k.jitter[1] = pending_.jitter_px[1]; }
         k.size[0] = (float)rw_; k.size[1] = (float)rh_; k.reset = reset ? 1u : 0u;
+        // Near pixels (vehicle windscreen / cockpit, which move with the camera) are reprojected at infinity by default:
+        // 2 m, mode 1. gtavxr_near_zero_motion.txt overrides it ("<metres> <mode>", "0" = off); re-read every 180 evaluations.
+        if(nearReadCountdown_-- <= 0) {
+            nearReadCountdown_ = 180; float metres = 2.0f;
+            unsigned mode = 1; FILE* f = nullptr;
+            // Bridge folder, else %LOCALAPPDATA%\\GTAVXR-PSVR2 (outside the Suite, so updates never trip over it).
+            std::wstring path = bridgeDir_ + L"\\gtavxr_near_zero_motion.txt";
+            if(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) { wchar_t la[MAX_PATH]; const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH);
+                if(n && n < MAX_PATH) path = std::wstring(la) + L"\\GTAVXR-PSVR2\\gtavxr_near_zero_motion.txt"; }
+            if(!_wfopen_s(&f, path.c_str(), L"r") && f) { mode = 0; if(fscanf_s(f, "%f %u", &metres, &mode) < 1) metres = 0; fclose(f); }
+            if(mode > 1) mode = 0;
+            if(!(metres > 0 && metres < 50)) metres = 0;
+            if(metres != nearZeroMetres_ || mode != nearMode_) { nearZeroMetres_ = metres; nearMode_ = mode;
+                say("EYE_CHAIN near_motion metres=" + std::to_string(metres) + " mode=" + (mode ? "infinity" : "zero")); }
+        }
+        k.nearZeroMetres = nearZeroMetres_; k.nearMode = nearMode_;
         LARGE_INTEGER now; QueryPerformanceCounter(&now); LARGE_INTEGER f; QueryPerformanceFrequency(&f);
         const float dtMs = e.last ? (float)(1000.0 * (now.QuadPart - e.last) / f.QuadPart) : 11.1f; e.last = now.QuadPart;
         const unsigned slot = submissions_++ % kSlots;

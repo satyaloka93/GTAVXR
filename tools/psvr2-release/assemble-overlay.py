@@ -1,0 +1,55 @@
+"""Link the fork's Suite integration to the exact retail-capable upstream 1.0.5 launcher.
+
+Run ildasm /utf8 on stock GTAVXR.exe and on Psvr2Release.cs compiled against it.
+Keep the original resources in the ildasm output directory. See the release README.
+"""
+import argparse
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("directory", type=Path)
+directory = parser.parse_args().directory
+source = (directory / "stock.il").read_text(encoding="utf-8-sig")
+helper = (directory / "helper.il").read_text(encoding="utf-8-sig")
+start = helper.index(".class private abstract auto ansi sealed beforefieldinit GtavxrSuite.Psvr2Release")
+end = helper.index("} // end of class GtavxrSuite.Psvr2Release", start) + 1
+source += "\n" + helper[start:end].replace("[GTAVXR]GtavxrSuite.", "GtavxrSuite.") + "\n"
+
+def replace_once(old, new):
+    global source
+    if source.count(old) != 1:
+        raise ValueError("Unexpected 1.0.5 launcher at " + old)
+    source = source.replace(old, new)
+
+resources = ("gtavxr_native_openxr.dll", "gtavxr_trainer.dll", "GtavxrPsvr2Crouch.dll")
+replace_once(".module GTAVXR.exe", "".join(".mresource public GtavxrSuite.Psvr2." + r + "\n{\n}\n" for r in resources) + ".module GTAVXR.exe")
+replace_once("IL_06b5:  callvirt   instance void GtavxrSuite.SessionRecord::set_script_host(bool)",
+             """IL_06b5: ldloc.1
+        call bool GtavxrSuite.Psvr2Release::Enabled(class GtavxrSuite.VersionManifest)
+        or
+        callvirt instance void GtavxrSuite.SessionRecord::set_script_host(bool)""")
+replace_once("IL_00eb:  ldarg.1\n    IL_00ec:  ldloc.3\n    IL_00ed:  callvirt   instance void GtavxrSuite.SessionRecord::set_scripts_placed",
+             """IL_00eb: ldarg.3
+    ldloc.3
+    ldarg.0
+    ldfld class GtavxrSuite.Blobs GtavxrSuite.PlaySession::blobs
+    ldarg.0
+    ldarg.1
+    callvirt instance string GtavxrSuite.SessionRecord::get_id()
+    call instance string GtavxrSuite.PlaySession::SessionDir(string)
+    call void GtavxrSuite.Psvr2Release::Place(class GtavxrSuite.VersionManifest, class [mscorlib]System.Collections.Generic.List`1<class GtavxrSuite.FileRef>, class GtavxrSuite.Blobs, string)
+    ldarg.1
+    IL_00ec: ldloc.3
+    IL_00ed: callvirt instance void GtavxrSuite.SessionRecord::set_scripts_placed""")
+replace_once("IL_0017:  ret\n  } // end of method PlaySession::RuntimeDir", """IL_0017: ldarg.1
+    ldarg.0
+    ldfld class GtavxrSuite.Blobs GtavxrSuite.PlaySession::blobs
+    call string GtavxrSuite.Psvr2Release::Runtime(string, class GtavxrSuite.VersionManifest, class GtavxrSuite.Blobs)
+    ret
+  } // end of method PlaySession::RuntimeDir""")
+replace_once("IL_0297:  stloc.s    V_8\n    IL_0299:  ldc.i4.s   9", """IL_0297: stloc.s V_8
+    ldarg.3
+    ldloc.s V_8
+    call void GtavxrSuite.Psvr2Release::Configure(class GtavxrSuite.VersionManifest, class [System]System.Collections.Specialized.StringDictionary)
+    IL_0299: ldc.i4.s 9""")
+(directory / "port.il").write_text(source, encoding="utf-8-sig")

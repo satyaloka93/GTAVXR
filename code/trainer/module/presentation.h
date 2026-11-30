@@ -76,6 +76,14 @@ inline Presentation present(const Transport&menu,const ThemeStyle&style,unsigned
    // Separate right-aligned value column; numeric/choice arrows are graphics,
    // never embedded as part of a full HUD screen or a text-input prompt.
    Primitive&value=label(p,r.value,.244f,y+.0056f,.40f,font,colour);value.width=.14f;value.rightAligned=true;
+#ifdef GTAVXR_PSVR2_TRAINER
+   if(r.slider>=0){
+    const float start=.212f, width=.033f, line=y+.032f;
+    const Colour track={colour.r,colour.g,colour.b,100};
+    box(p,start+width*.5f,line,width,.0015f,track);
+    box(p,start+width*r.slider,line,.0025f,.004f,colour);
+   }
+#endif
    if(chosen&&(r.kind==NumberRow||r.kind==ChoiceRow)){
     Primitive&left=box(p,.205f,y+.016f,.012f,.018f,colour);left.kind=SpritePrimitive;left.dict="CommonMenu";left.texture="arrowleft";
     Primitive&right=box(p,.254f,y+.016f,.012f,.018f,colour);right.kind=SpritePrimitive;right.dict="CommonMenu";right.texture="arrowright";
