@@ -269,7 +269,7 @@ int main(int argc,char** argv) {
     float delivered=0;
     auto carRead=[&](float right,double miss,unsigned tracked=3u,float r2=0.f){
         auto now=GetTickCount64();carReport={21,true,false,now};carDriverTick=now;xr.wheelTick=now;
-        for(unsigned h=0;h<2;++h)xr.touchWheel.point[h]={.18*std::cos(xr.wheelAngle[h]),.18*std::sin(xr.wheelAngle[h])};
+        for(unsigned h=0;h<2;++h)xr.trackedWheel.point[h]={.18*std::cos(xr.wheelAngle[h]),.18*std::sin(xr.wheelAngle[h])};
         xr.wheelTracked=tracked;xr.rimDistance[0]=.06;xr.rimDistance[1]=miss;
         GxInput in{};in.active_hands=tracked;in.grip[1]=right;
         in.trigger[1]=r2;in.stick[0][1]=.73f;xr.vehicle_grip(in);
@@ -358,7 +358,7 @@ int main(int argc,char** argv) {
     frame(0,0);
     check(!drivebyTarget.read(21,aimRay,1242) && drivebyTarget.readStick(21,GetTickCount64())==2.f,"holster retained aim or throttle");
     check(!fireInput(GetTickCount64()+130),"stale fire permission");
-    xr.actions.psvr2=false;
+    xr.actions.psvr2=!quest;
     float trigger=0;
     for(unsigned side=0;side<2;++side){
         gx_car::Controls controls;
@@ -386,7 +386,7 @@ int main(int argc,char** argv) {
     GxHandTargets targets{};targets.valid_mask=3;targets.reserved=3;
     xr.hudGrip[1]=gx_bike::point(.27,-.25,-.48);
     xr.gripClock[1]=.43f;xr.carControls.held=2;xr.locate_car_wheel(handFrame,camera,targets);
-    check(xr.measuredRim && xr.gripClock[1]==(quest ? 0.f : .43f) && targets.valid_mask==1 && targets.reserved==3 && std::abs(xr.wheelAngle[1])<1e-4,
+    check(xr.measuredRim && wheelPalmVehicle==21 && xr.gripClock[1]==0.f && targets.valid_mask==1 && targets.reserved==3 && std::abs(xr.wheelAngle[1])<1e-4,
           "tracked override still targets the attached wrist or affects the map");
 
     // Replay the failure: every close R1 squeeze was routed as a wheel grab
@@ -485,14 +485,14 @@ int main(int argc,char** argv) {
           angleMatches(gx_car::gripAngle(pi/6,0,false),pi/6),"estimated neutral left-hand grab crossed the shaft");
     // Re-enter a measured car with its projected centre to the left of both
     // controllers. Exercise the published game command, including pose occlusion.
-    xr.actions.questSystem=true;xr.actions.psvr2=false;
+    xr.actions.questSystem=quest;xr.actions.psvr2=!quest;
     xr.reset_wheel(21);xr.measuredRim=true;xr.gripLatchEnabled=true;
     auto drive=[&](double radians,double across,double up,float left,float right,unsigned poses=3){
         const auto now=GetTickCount64();carReport={21,true,true,now};carDriverTick=xr.wheelTick=now;
         xr.wheelTracked=poses;xr.carSteering=true;
         for(unsigned h=0;h<2;++h){
             const double x=h ? .18 : -.18;
-            auto& p=xr.touchWheel.point[h];
+            auto& p=xr.trackedWheel.point[h];
             if(poses&(1u<<h)){
                 p={across+x*std::cos(radians),up+x*std::sin(radians)};
                 xr.wheelAngle[h]=std::atan2(p.y,p.x);xr.rimDistance[h]=.09;xr.wheelHandTick[h]=now;
@@ -503,6 +503,18 @@ int main(int argc,char** argv) {
     };
     drive(0,.20,.02,0,0);
     auto both=drive(0,.20,.02,1,1);
+    // Reproduce an offset between the tracking origin and the visible rim.
+    // Returning from either stop must reduce the game command on the first sample.
+    for(double sign:{1.,-1.}){
+        for(double degrees:{30.,60.,90.,120.}) drive(sign*degrees*pi/180,.20,.02,0,0);
+        auto lock=carCommand;
+        auto reverse=drive(sign*118*pi/180,.20,.02,0,0);
+        for(double degrees:{90.,60.,30.,0.}) drive(sign*degrees*pi/180,.20,.02,0,0);
+        std::printf("two-hand replay left/right clock=%.3f/%.3f lock=%.3f reverse=%.3f neutral=%.3f\n",
+            both.clock[0],both.clock[1],lock.turn,reverse.turn,carCommand.turn);
+        check(std::abs(lock.turn+sign)<1e-5 && std::abs(reverse.turn+sign*118./120)<1e-5 &&
+              std::abs(carCommand.turn)<1e-5,"offset two-hand lock, reversal or neutral failed");
+    }
     check(both.held==3 && angleMatches(both.clock[0],pi) && angleMatches(both.clock[1],0),
           "measured Quest re-entry crossed left grasp or missed three o'clock");
     drive(0,.20,.02,0,0);
@@ -529,14 +541,15 @@ int main(int argc,char** argv) {
     check(std::abs(drive(0,.11,0,0,1).turn)<1e-5,"one-handed Quest wheel failed to centre");
     check(drive(0,.11,0,0,0,1).held==0,"optical grace overrode a physical hold-mode release");
     // Feed opposing render and XR distances into the real acquisition and weapon router.
-    auto pickup=[&](float depth,double xrMiss,unsigned age,unsigned mask){
+    auto pickup=[&](float depth,double xrMiss,unsigned age,unsigned mask,double elevation=0.){
         xr.reset_wheel(21);xr.carSteering=true;xr.gripLatchEnabled=false;xr.carChord=true;
         GxInput in{};in.active_hands=3;
         auto now=GetTickCount64();carReport={21,true,true,now};carDriverTick=xr.wheelTick=now;
         xr.wheelTracked=3;xr.rimDistance[0]=xr.rimDistance[1]=xrMiss;
-        xr.touchWheel.point[0]={-.18,.12};xr.touchWheel.point[1]={.18,.12};
-        float points[]={-.18f,0,depth,.18f,0,depth};
-        float values[3]{};touchPalmVehicle=21;
+        xr.trackedWheel.point[0]={-.18,.12};xr.trackedWheel.point[1]={.18,.12};
+        const float x=float(.18*std::cos(elevation)),y=float(.18*std::sin(elevation));
+        float points[]={-x,y,depth,x,y,depth};
+        float values[3]{};wheelPalmVehicle=21;
         check(carPalmCommand(21,values,true,90,mask,now-age,points,now)&4,"Quest rider never requested render contact");
         xr.vehicle_grip(in);
         in.grip[0]=in.grip[1]=1;xr.vehicle_grip(in);
@@ -545,13 +558,16 @@ int main(int argc,char** argv) {
     auto onRim=pickup(.012f,.309,0,3);
     check(onRim.held==3 && angleMatches(onRim.clock[0],pi) && angleMatches(onRim.clock[1],0),
           "visible palms on rim rejected using stale XR centre or captured wrong clock");
+    auto upper=pickup(.012f,.309,0,3,pi/6);
+    check(upper.held==3 && angleMatches(upper.clock[0],5*pi/6) && angleMatches(upper.clock[1],pi/6),
+          "upper palm contact lost its measured clock");
     check(pickup(.30f,.018,0,3).held==0,"hand behind rim captured from controller estimate");
     check(pickup(-.30f,.018,0,3).held==0,"hand beyond rim captured from controller estimate");
     check(pickup(.01f,.018,110,3).held==0 && pickup(.01f,.018,0,1).held==1,
           "expired draw or missing right palm authorized pickup");
     xr.gripLatchEnabled=true;
     xr.reset_wheel(0);xr.actions.questSystem=quest;xr.actions.psvr2=!quest;
-    std::puts("PASS Quest neutral re-entry, side and upper grips, translated hands, return to center and tracking dropout");
+    std::printf("PASS %s neutral re-entry, side and upper grips, translated hands, return to center and tracking dropout\n",quest ? "Quest" : "PSVR2");
     float wheelValues[3]{};
     carReport.vehicle=21;
     gx_car::Command request{21,2,1000,.25f,{3.14f,0.f}};

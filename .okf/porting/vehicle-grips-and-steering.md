@@ -30,6 +30,14 @@ Use a neutral wheel plane. Measuring controller motion relative to an already an
 
 Distinguish the wheel’s rotational travel from the road wheels’ handling limit and the gamepad filter. The port scales hand rotation using the model’s wheel travel where available. The game side applies the command through one steering path at a time. At full lock, hands can keep turning after the virtual wheel has stopped. An unbounded hidden angle creates a dead interval on reversal. The GTA policy tracks the furthest overtravel and yields on the first returning sample; reaching the physical neutral restores center. Plot a sweep from neutral to both locks, beyond each stop, back by two degrees, then to center. Also move both hands sideways without turning them, release one mid-turn, and re-grab. Look for an unexpected change of sign, a plateau on return or a jump during handoff. [Wheel plane and grip angles](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/code/bridge/car_wheel.h) · [Steering integration](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/code/vr/core/vehicles/steering.h)
 
+## Replaying PSVR2 wheel contact and full lock
+
+A PSVR2.3 drive on December 5 accepted 23 right-hand squeezes at the wheel. Every receipt reported wheel-bone geometry and an empty rendered-palm mask. The release enabled the palm observer, anchored one-hand steering and two-controller rotation only on Quest. Its steering regression test forced the Quest profile even when invoked for Sense.
+
+The wheel test build enables those paths on Sense and runs the same fixture for each profile. The fixture places the tracked center 20 cm sideways, captures the visible grasp at nine and three, rotates 120 degrees, then reverses two degrees and returns to neutral. On the released Sense path the first sweep produced normalized commands of +0.084 and +0.094 at the stop and reversal. With paired steering the same sweep produced −1.000 and −0.983, then zero at neutral. Repeat in the opposite direction, with elevated palms at ten and two, and with one controller briefly occluded. These are synthetic inputs. The original drive recorded proximity and contact without a steering time series.
+
+For a headset check use the same vehicle. Inspect the pickup receipt for the rendered palm mask, its age and distance. The grab receipt records each requested clock in radians. While held, the steering receipt samples controller tracking, paired steering, normalized command and direct-steering ownership once per second. A commanded clock that differs from the visible grasp calls for a draw-time hand check. A changing steering command with a stuck vehicle calls for checking the game-side steering writer. [Diagnostic workflow](diagnosing-a-vr-port.md)
+
 ## Sharing buttons and haptics
 
 | Failure | Ownership rule | Transition to replay |

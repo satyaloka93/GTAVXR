@@ -167,7 +167,7 @@ struct CarReport {
 };
 inline std::mutex carMutex;
 inline CarReport carReport;
-inline std::atomic<int> touchPalmVehicle{0};
+inline std::atomic<int> wheelPalmVehicle{0};
 inline gx_car::Command carCommand;
 inline int directCar=0;
 inline uint64_t directCarTick=0;
@@ -191,7 +191,7 @@ inline unsigned readCarCommand(int car,float* values,bool direct,uint64_t now,fl
 inline int carPalmCommand(int car,float* values,bool direct,float travel,int mask,uint64_t tick,const float* points,uint64_t now){
     std::lock_guard<std::mutex> lock(carMutex);
     const unsigned held=readCarCommandLocked(car,values,direct,now,travel);
-    if(!car || carReport.vehicle!=car || touchPalmVehicle.load()!=car)return int(held);
+    if(!car || carReport.vehicle!=car || wheelPalmVehicle.load()!=car)return int(held);
     auto& s=carReport.palms;
     s.observing=mask>=0 && mask<=3 && points;
     s.mask=s.observing ? unsigned(mask) : 0;
@@ -462,8 +462,8 @@ struct Session {
     bool bikeChord=true,carChord=true;
     gx_car::Controls carControls;
     gx_car::Rim rim;
-    gx_car::TouchWheel touchWheel;
-    unsigned refineTouchHands=0;
+    gx_car::TrackedWheel trackedWheel;
+    unsigned refineWheelHands=0;
     uint64_t wheelHandTick[2]{},wheelReleased[2]{};
     int carIdentity=0;
     unsigned exitTriggers=0,fireTriggers=0;
@@ -485,7 +485,7 @@ struct Session {
     bool sideGrip[2]{};
     uint64_t nextHapticGain=0;float drivingGain=1;
     unsigned wheelTracked=0;
-    uint64_t wheelTick=0,carEntered=0,carSettingsCheck=0;
+    uint64_t wheelTick=0,carEntered=0,carSettingsCheck=0,nextWheelTrace=0;
     gx_bars::Bars bikeBars;
     gx_bike::Grips bikeGrips;
     bool gripLatchEnabled=true, bikeBarsEnabled=true, bikeAlignView=true, bikeBodyFit=false;
@@ -530,8 +530,8 @@ struct Session {
         publishCarCommand({});
         if(carIdentity && carIdentity!=car)requireCarRelease();
         carControls={};carIdentity=car;measuredWheelVehicle=0;carEntered=GetTickCount64();measuredRim=false;wheelTracked=0;wheelTick=0;
-        touchPalmVehicle=0;wheelReleased[0]=wheelReleased[1]=0;
-        touchWheel={};refineTouchHands=0;wheelHandTick[0]=wheelHandTick[1]=0;
+        wheelPalmVehicle=0;wheelReleased[0]=wheelReleased[1]=0;
+        trackedWheel={};refineWheelHands=0;wheelHandTick[0]=wheelHandTick[1]=0;
         rim={};rim.center=gx_bike::point(-bikeReach.x,-bikeReach.z,bikeReach.y);
     }
     bool driveStickEnabled=true;
@@ -720,6 +720,7 @@ struct Session {
         in.grip[0]=in.grip[1]=0; set_bar_held(0,now); bikeBars={};
         return true;
     }
+    bool usesTrackedWheel() const { return actions.psvr2 || actions.questTouch(); }
     void locate_car_wheel(const GxFrame& f,const double* camera,GxHandTargets& out){
         const auto now=GetTickCount64();
         const auto report=current_car(now);
@@ -732,10 +733,10 @@ struct Session {
                     GetPrivateProfileIntA("VR","body_view167_car_driver",0,ini)!=2;
             carSettingsCheck=now+2000;
         }
-        touchPalmVehicle=carSteering && actions.questTouch() ? carIdentity : 0;
+        wheelPalmVehicle=carSteering && usesTrackedWheel() ? carIdentity : 0;
         if(!carIdentity || now>report.tick+150 || !carSteering || !panelPlacements.vehicleValid)return;
         const auto seat=panelPlacements.vehicle;
-        const bool touch=actions.questTouch();
+        const bool trackedWheelInput=usesTrackedWheel();
         if(!measuredRim && report.measured && now-carEntered>=500){
             const auto map=hand_mapping(f,camera);
             double pos[3]{},axis[3]{};
@@ -749,19 +750,19 @@ struct Session {
                 rim.center=center;rim.normal=gx_bike::point(tip.x-center.x,tip.y-center.y,tip.z-center.z);
                 // The improved rim applies to new reaches. Existing grips keep their contact.
                 carControls.wheel.suspendSamples();
-                refineTouchHands=touch ? carControls.held : 0;measuredRim=true;measuredWheelVehicle=carIdentity;
+                refineWheelHands=trackedWheelInput ? carControls.held : 0;measuredRim=true;measuredWheelVehicle=carIdentity;
             }
         }
         wheelTracked=out.valid_mask&3;wheelTick=now;
         for(unsigned h=0;h<2;++h)if(wheelTracked&(1u<<h)){
             auto local=gx_panel::relative(seat,hudGrip[h]);
-            rimDistance[h]=rim.measure(local,wheelAngle[h],touch ? &touchWheel.point[h] : nullptr);
+            rimDistance[h]=rim.measure(local,wheelAngle[h],trackedWheelInput ? &trackedWheel.point[h] : nullptr);
             wheelHandTick[h]=now;
-            if(refineTouchHands&(1u<<h)){
-                refineTouchHands&=~(1u<<h);
+            if(refineWheelHands&(1u<<h)){
+                refineWheelHands&=~(1u<<h);
                 if(carControls.held&(1u<<h)){
-                    if(!report.palms.observing && std::abs(carControls.steering)<.05)gripClock[h]=touchWheel.capture(h,wheelAngle[h],true);
-                    else touchWheel.anchor(h,gripClock[h]);
+                    if(!report.palms.observing && std::abs(carControls.steering)<.05)gripClock[h]=trackedWheel.capture(h,wheelAngle[h],true);
+                    else trackedWheel.anchor(h,gripClock[h]);
                 }
             }
             sideGrip[h]=rim.sidePocket(local,h);
@@ -792,7 +793,7 @@ struct Session {
         const bool atEar=driver && tracked && gx_holster::nearShoulder(in.head,hudGrip[1],1);
         double pickup[2]={rimDistance[0],rimDistance[1]};
         double limit[2]={sideGrip[0] ? .19 : .14,sideGrip[1] ? .19 : .14};
-        const bool renderPickup=car.vehicle && actions.questTouch() && car.palms.observing;
+        const bool renderPickup=car.vehicle && usesTrackedWheel() && car.palms.observing;
         if(renderPickup)for(unsigned h=0;h<2;++h){
             if(carControls.held&(1u<<h))continue; // pinned palms cannot measure release or a new reach
             if(car.palms.fresh(h,now,wheelReleased[h])){
@@ -843,15 +844,15 @@ struct Session {
                 return;
             }
             unsigned before=carControls.held;
-            const bool pressLeft=actions.questTouch() && !carControls.pressed[0] && in.grip[0]>=.65f;
+            const bool pressLeft=usesTrackedWheel() && !carControls.pressed[0] && in.grip[0]>=.65f;
             bool pressRight=!carControls.pressed[1] && in.grip[1]>=.65f;
             const bool wasEquipped=carControls.aiming();
             const float rawTrigger=in.trigger[1],rawGrip=in.grip[1];
             unsigned tracked=in.active_hands & wheelTracked & grips;
             if(!(triggers&2))tracked&=~2u;
-            const bool touch=actions.questTouch();
+            const bool trackedWheelInput=usesTrackedWheel();
             unsigned contact=tracked;
-            if(touch)for(unsigned h=0;h<2;++h){
+            if(trackedWheelInput)for(unsigned h=0;h<2;++h){
                 // A short optical dropout can keep an existing latch. Buttons must
                 // still be live and only genuinely tracked poses can move the wheel.
                 unsigned bit=1u<<h;
@@ -863,13 +864,13 @@ struct Session {
             if(wasEquipped!=carControls.aiming()){
                 std::ostringstream msg;
                 msg<<"CAR weapon vehicle="<<carIdentity<<" equipped="<<carControls.aiming()
-                   <<" rim_m="<<rimDistance[1]<<" raw_R1="<<rawGrip<<" raw_R2="<<rawTrigger
+                   <<" rim_m="<<rimDistance[1]<<" raw_L2="<<in.trigger[0]<<" raw_R1="<<rawGrip<<" raw_R2="<<rawTrigger
                    <<" delivered_R2="<<in.trigger[1];
                 log(msg.str());
             }
-            if(pressLeft || (pressRight && touch)){
+            if(pressLeft || (pressRight && trackedWheelInput)){
                 std::ostringstream msg;
-                msg<<"CAR Quest pickup vehicle="<<carIdentity<<" pressed="<<(unsigned(pressLeft)|unsigned(pressRight)<<1)
+                msg<<"CAR wheel pickup vehicle="<<carIdentity<<" pressed="<<(unsigned(pressLeft)|unsigned(pressRight)<<1)
                    <<" render="<<car.palms.observing<<" mask="<<car.palms.mask
                    <<" left_right_m="<<pickup[0]<<","<<pickup[1]<<" xr_m="<<rimDistance[0]<<","<<rimDistance[1]
                    <<" held="<<carControls.held;
@@ -885,45 +886,55 @@ struct Session {
             }
             const unsigned grabbed=carControls.held & ~before;
             const double previousSteering=carControls.steering;
-            double touchAngles[2]{};
-            if(touch){
+            double handAngles[2]{};
+            if(trackedWheelInput){
                 for(unsigned h=0;h<2;++h)if(grabbed&(1u<<h)){
                     if(car.palms.observing && car.palms.fresh(h,now,wheelReleased[h])){
                         gripClock[h]=gx_car::gripAngle(car.palms.angle(h),h,std::abs(previousSteering)<.05);
-                        touchWheel.anchor(h,gripClock[h]);
-                    }else gripClock[h]=touchWheel.capture(h,wheelAngle[h],std::abs(previousSteering)<.05);
+                        trackedWheel.anchor(h,gripClock[h]);
+                    }else gripClock[h]=trackedWheel.capture(h,wheelAngle[h],std::abs(previousSteering)<.05);
                 }
                 const unsigned available=tracked & carControls.held;
-                if(touchWheel.paired && (available==1 || available==2)){
+                if(trackedWheel.paired && (available==1 || available==2)){
                     unsigned hand=available==2 ? 1 : 0;
-                    touchWheel.anchor(hand,gripClock[hand]);
+                    trackedWheel.anchor(hand,gripClock[hand]);
                 }
-                if(touchWheel.angles(available,touchAngles))
+                if(trackedWheel.angles(available,handAngles))
                     carControls.wheel.suspendSamples();
             }
-            carControls.steer(car.vehicle,wheelTracked & in.active_hands,touch ? touchAngles : wheelAngle,
+            carControls.steer(car.vehicle,wheelTracked & in.active_hands,trackedWheelInput ? handAngles : wheelAngle,
                               in.stick[0][0],car.travelDegrees);
             gx_car::Command command{car.vehicle,carControls.held,now,static_cast<float>(carControls.steering)};
             const double rotation=(previousSteering-carControls.steering)*car.travelDegrees*.017453292519943295;
             for(unsigned h=0;h<2;++h){
                 if(grabbed&(1u<<h)){
-                    if(!touch)gripClock[h]=gx_car::gripAngle(wheelAngle[h],h,!measuredRim && std::abs(carControls.steering)<.05);
+                    if(!trackedWheelInput)gripClock[h]=gx_car::gripAngle(wheelAngle[h],h,!measuredRim && std::abs(carControls.steering)<.05);
                     actions.pulse(h,.40f,30000000);
                 }else if(command.held&(1u<<h)){
                     gripClock[h]=gx_loco::wrap(gripClock[h]+rotation);
                 }
                 command.clock[h]=static_cast<float>(gripClock[h]);
             }
-            if(touch && grabbed){
+            if(trackedWheelInput && grabbed){
                 std::ostringstream msg;
-                msg<<"CAR Quest grab vehicle="<<car.vehicle<<" new="<<grabbed<<" held="<<command.held
+                msg<<"CAR wheel grab vehicle="<<car.vehicle<<" new="<<grabbed<<" held="<<command.held
                    <<" measured="<<measuredRim<<" turn="<<command.turn<<" travel_deg="<<car.travelDegrees
-                   <<" left_xy="<<touchWheel.point[0].x<<","<<touchWheel.point[0].y
-                   <<" right_xy="<<touchWheel.point[1].x<<","<<touchWheel.point[1].y
+                   <<" left_xy="<<trackedWheel.point[0].x<<","<<trackedWheel.point[0].y
+                   <<" right_xy="<<trackedWheel.point[1].x<<","<<trackedWheel.point[1].y
                    <<" clock_rad="<<command.clock[0]<<","<<command.clock[1];
                 log(msg.str());
             }
-            if(publishCarCommand(command) && command.held)in.stick[0][0]=0;
+            const bool direct=publishCarCommand(command);
+            if(direct && command.held)in.stick[0][0]=0;
+            if(trackedWheelInput && command.held && now>=nextWheelTrace){
+                nextWheelTrace=now+1000;
+                std::ostringstream msg;
+                msg<<"CAR steering vehicle="<<car.vehicle<<" held="<<command.held<<" tracked="<<tracked
+                   <<" paired="<<trackedWheel.paired<<" direct="<<direct<<" turn="<<command.turn
+                   <<" input_rad="<<handAngles[0]<<","<<handAngles[1]
+                   <<" clock_rad="<<command.clock[0]<<","<<command.clock[1];
+                log(msg.str());
+            }
             return;
         }
         const bool driver=bikeDriver;

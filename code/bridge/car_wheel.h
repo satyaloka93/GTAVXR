@@ -52,10 +52,10 @@ inline float gripAngle(double angle,unsigned hand,bool estimatedNeutral=false){
     return static_cast<float>(angle);
 }
 
-// Quest grip origins can sit off the rim even when the virtual fingers touch it.
+// Tracked controller origins can sit off the rim even when the virtual fingers touch it.
 // Capture a wheel-radius lever at the chosen clock. Two held controllers measure
 // rotation directly from the line between them, independent of the seat pivot.
-struct TouchWheel {
+struct TrackedWheel {
     PlanePoint point[2]{},pivot[2]{};
     bool paired=false;
     void anchor(unsigned h,double clock){
