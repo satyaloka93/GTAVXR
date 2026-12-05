@@ -1,5 +1,11 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.4
+
+- PSVR2 Sense car grips now use the rendered palm to select the contact point on supported wheels. Reach for nine and three or ten and two to choose the grip.
+- Two-hand steering on Sense now follows the rotation between the controllers. This fixes a reversed steering response when returning from full lock with an offset wheel center.
+- The Windows switcher upgrades PSVR2.3 directly and restores upstream 1.0.5. [Download and controls](docs/releases/PSVR2.4.md)
+
 ## 1.0.5-psvr2.3
 
 Upstream 1.0.5 already supports hold-to-grip cockpit steering, handlebar attachment, road feedback and drive-by aiming. This release builds on those controls.
