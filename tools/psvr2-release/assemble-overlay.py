@@ -21,6 +21,15 @@ def replace_once(old, new):
         raise ValueError("Unexpected 1.0.5 launcher at " + old)
     source = source.replace(old, new)
 
+replace_once("IL_00ae:  stloc.3\n      IL_00af:  ldloc.3\n      IL_00b0:  brfalse.s  IL_00bd",
+             """IL_00ae:  stloc.3
+      ldarg.2
+      ldloc.3
+      call bool GtavxrSuite.Psvr2Release::ReplacesMod(class GtavxrSuite.VersionManifest, class GtavxrSuite.ModManifest)
+      brtrue IL_0169
+      IL_00af:  ldloc.3
+      IL_00b0:  brfalse.s  IL_00bd""")
+
 resources = ("gtavxr_native_openxr.dll", "gtavxr_trainer.dll", "GtavxrPsvr2Crouch.dll")
 replace_once(".module GTAVXR.exe", "".join(".mresource public GtavxrSuite.Psvr2." + r + "\n{\n}\n" for r in resources) + ".module GTAVXR.exe")
 replace_once("IL_06b5:  callvirt   instance void GtavxrSuite.SessionRecord::set_script_host(bool)",
@@ -52,4 +61,8 @@ replace_once("IL_0297:  stloc.s    V_8\n    IL_0299:  ldc.i4.s   9", """IL_0297:
     ldloc.s V_8
     call void GtavxrSuite.Psvr2Release::Configure(class GtavxrSuite.VersionManifest, class [System]System.Collections.Specialized.StringDictionary)
     IL_0299: ldc.i4.s 9""")
+capture_entry = "valuetype [mscorlib]System.TimeSpan V_12)\n    IL_0000:  ldarg.1\n    IL_0001:  callvirt   instance bool GtavxrSuite.SessionRecord::get_script_host()"
+replace_once(capture_entry, capture_entry.replace("IL_0000:  ldarg.1", """IL_0000:  ldarg.1
+    call void GtavxrSuite.Psvr2Release::RestoreLegacyJump(class GtavxrSuite.SessionRecord)
+    ldarg.1"""))
 (directory / "port.il").write_text(source, encoding="utf-8-sig")

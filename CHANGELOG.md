@@ -1,5 +1,20 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.3
+
+Upstream 1.0.5 already supports hold-to-grip cockpit steering, handlebar attachment, road feedback and drive-by aiming. This release builds on those controls.
+
+- Car grips follow the point where each hand grabs the rim, including nine and three or ten and two. Either hand steers, with model-specific wheel travel when available and immediate reversal from full lock.
+- In cars with tracked steering, hold R1 and squeeze R2 just outside the wheel grab zone to equip. Release both, then pull R2 to fire. Repeat the chord to holster. A trigger held when leaving the car must be released before it can fire on foot.
+- Bike Weapon Grip and Car Weapon Grip independently select an equip/holster chord or hold-to-aim. Bike drive-by aiming retains the rider fit and gives GTA control of the weapon wrist and fingers. Bicycle Auto Fit saves spine and neck adjustments per model and rider. Auto Fit limits extra forward tuck on bicycles and motorcycles.
+- Cars and motorcycles send engine feedback to gripping hands. With a radio station selected, engine RPM and throttle supply the vibration so radio bass stays out of the controllers.
+- In cars and on bikes, hold right grip by the right ear to use the native weapon wheel, including while the drive-by weapon is equipped.
+- Armed drivers can aim along the weapon sights and use the left stick for acceleration or bicycle pedaling. Car grips keep their contact as the entry animation settles.
+- On Quest 3 and Sense, full forward left-stick travel sprints on foot. Partial travel keeps analog movement and right A/Cross jumps or vaults in gameplay and confirms in menus with the default bindings.
+- Quest 3 gains left-thumbrest D-pad shifting and a short left Menu tap for Trainer. Quest and Sense use a right-stick down flick for on-foot crouch.
+- Sense weapon recoil follows the firing hand and confirmed support grip. Test pictures include the vehicle and weapon. DLSS Super Resolution follows the selected quality level.
+- The Windows switcher recognizes both previous public port launchers and can upgrade them directly or restore upstream first. [Release notes and controls](docs/releases/PSVR2.3.md)
+
 ## 1.0.5-psvr2.1
 
 - Toggle each hand onto its handlebar, steer with both hands and adjust steering sensitivity in Trainer. Engine haptics follow stereo audio for each latched hand.

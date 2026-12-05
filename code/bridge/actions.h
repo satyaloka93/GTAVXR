@@ -6,6 +6,7 @@
 #include "haptic_publication.h"
 #include "pose_validation.h"
 #include "psvr2_input.h"
+#include "quest_input.h"
 #include <windows.h>
 #include <openxr/openxr.h>
 #include <array>
@@ -19,6 +20,7 @@ namespace native_xr {
 // GTAVXR-owned implementation. Routing/API semantics: pinned5VR XRActionManager and
 // Khronos Touch profile. No imported game code or driver/OS input emulation.
 class Actions {
+    friend struct HapticTestRuntime;
     PFN_xrStringToPath stringPath{};
     PFN_xrCreateActionSet createSet{};
     PFN_xrDestroyActionSet destroySet{};
@@ -45,7 +47,7 @@ class Actions {
     XrPath hands[2]{};
     XrAction stick{},trigger{},grip{},primary{},secondary{},click{},menu{},secondaryTouch{},dpadShift{};
     XrAction gripPose{},aimPose{};XrSpace gripSpaces[2]{},aimSpaces[2]{};bool synced=false;
-    uint64_t pulseUntil[2]{},nextAudio[2]{};
+    uint64_t pulseUntil[2]{},nextAudio[2]{},recoilUntil[2]{};
     XrAction rumble{};bool rumbling[2]={false,false};
     XrAction eyeGaze{};XrSpace eyeGazeSpace{}; // XR_EXT_eye_gaze_interaction, only when the instance enabled it
     gx_haptic::HapticPublication hapticPublication;
@@ -54,6 +56,10 @@ public:
     uint64_t continuousApplications=0,gripApplications=0;
     gx_psvr2::Remap remap;       // PSVR2 input post-processing; inert when psvr2 is false.
     uint32_t unsupportedProfiles=0; // Bit p corresponds to kProfiles[p].
+    unsigned triggerActive=0,gripActive=0,stickActive=0;
+    bool modifierActive=false;
+    bool questSystem=false,touchProfile=false,leftMenuAvailable=false,leftMenuDown=false;
+    bool questTouch()const{return !psvr2 && (questSystem || touchProfile);}
     bool psvr2=false;            // SteamVR systemName playstation_vr2; set before the first read.
     bool eyeGazeRequested=false; // instance has XR_EXT_eye_gaze_interaction and the system supports it; set before initialize
     bool eyeGazeBound=false;     // the eye gaze profile suggestion was accepted
@@ -146,10 +152,10 @@ public:
         if(eyeGazeBound){XrActionSpaceCreateInfo gs{XR_TYPE_ACTION_SPACE_CREATE_INFO};gs.action=eyeGaze;gs.poseInActionSpace.orientation.w=1;
             if(XR_FAILED(createSpace(session,&gs,&eyeGazeSpace))){eyeGazeSpace={};eyeGazeBound=false;}}
     }
-    GxInput read(bool running,bool focused) {
+    GxInput read(bool running,bool focused,bool gameplay=true) {
         GxInput out{};out.size=sizeof(out);out.version=1;out.sequence=++sequence;
-        synced=false;
-        activeMask=0;
+        synced=false;leftMenuAvailable=leftMenuDown=false;
+        activeMask=triggerActive=gripActive=stickActive=0;modifierActive=false;
         if(!running||!focused){stop_rumble();return out;}
         XrActiveActionSet active{set,XR_NULL_PATH};XrActionsSyncInfo s{XR_TYPE_ACTIONS_SYNC_INFO};
         s.countActiveActionSets=1;s.activeActionSets=&active;
@@ -159,20 +165,26 @@ public:
         for(unsigned h=0;h<2;++h){
             XrActionStateGetInfo g{XR_TYPE_ACTION_STATE_GET_INFO};g.subactionPath=hands[h];
             auto mark=[&](XrBool32 a){if(a)out.active_hands|=1u<<h;};
-            auto f=[&](XrAction a){g.action=a;XrActionStateFloat v{XR_TYPE_ACTION_STATE_FLOAT};ok(scalar(session,&g,&v),"Float");mark(v.isActive);return v.isActive?v.currentState:0.f;};
+            auto f=[&](XrAction a,unsigned& mask){g.action=a;XrActionStateFloat v{XR_TYPE_ACTION_STATE_FLOAT};ok(scalar(session,&g,&v),"Float");mark(v.isActive);if(v.isActive)mask|=1u<<h;return v.isActive?v.currentState:0.f;};
             auto b=[&](XrAction a,uint32_t mask){g.action=a;XrActionStateBoolean v{XR_TYPE_ACTION_STATE_BOOLEAN};ok(boolean(session,&g,&v),"Boolean");mark(v.isActive);if(v.isActive&&v.currentState)out.buttons|=mask;return v.isActive!=0;};
             g.action=stick;XrActionStateVector2f v{XR_TYPE_ACTION_STATE_VECTOR2F};ok(vector(session,&g,&v),"Vector");mark(v.isActive);
-            if(v.isActive){out.stick[h][0]=v.currentState.x;out.stick[h][1]=v.currentState.y;}
-            out.trigger[h]=f(trigger);out.grip[h]=f(grip);
+            if(v.isActive){stickActive|=1u<<h;out.stick[h][0]=v.currentState.x;out.stick[h][1]=v.currentState.y;}
+            out.trigger[h]=f(trigger,triggerActive);out.grip[h]=f(grip,gripActive);
             b(primary,h?GX_A:GX_X);b(secondary,h?GX_B:GX_Y);
             if(b(click,h?GX_RCLICK:GX_LCLICK))clickHands|=1u<<h;
-            b(menu,GX_MENU); // either hand: SteamVR users may bind right Options/Create too; unsuggested elsewhere
-            if(!h&&psvr2)for(XrAction touch:{secondaryTouch,dpadShift}){g.action=touch;XrActionStateBoolean t{XR_TYPE_ACTION_STATE_BOOLEAN};
+            if(!h && questTouch()){
+                leftMenuAvailable=b(menu,GX_MENU);
+                leftMenuDown=(out.buttons&GX_MENU)!=0;
+                out.buttons&=~uint32_t(GX_MENU); // decide on release, after the application's UI state is known
+            }else b(menu,GX_MENU);
+            if(!h && (psvr2 || (questTouch() && gameplay)))for(XrAction touch:{secondaryTouch,dpadShift}){if(!psvr2 && touch!=dpadShift)continue;
+                g.action=touch;XrActionStateBoolean t{XR_TYPE_ACTION_STATE_BOOLEAN};
                 ok(boolean(session,&g,&t),"Boolean");leftTouch|=t.isActive&&t.currentState;}
         }
         physicalNew=out.buttons&~physicalSeen;physicalSeen|=out.buttons;
         modifierNew=leftTouch&&!modifierSeen;modifierSeen|=leftTouch;
-        remap.apply(out,psvr2,leftTouch,clickHands); // see psvr2_input.h
+        modifierActive=leftTouch;
+        remap.apply(out,psvr2,leftTouch,clickHands,questTouch()); // see psvr2_input.h
         activeMask=out.active_hands;return out;
     }
     bool native_rumble(float heavy,float light){
@@ -191,6 +203,7 @@ public:
             const float value=synced&&(activeMask&(1u<<h))?amplitude[h]:0.f;
             if(!session||!rumble||!applyHaptic||!stopHaptic)continue;
             XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};info.action=rumble;info.subactionPath=hands[h];
+            if(synced && (activeMask&(1u<<h)) && now<recoilUntil[h])continue;
             if(frequency && synced && (activeMask&(1u<<h)) &&
                (now<pulseUntil[h] || (value>0 && now<nextAudio[h])))continue;
             if(value>0){
@@ -212,13 +225,34 @@ public:
     }
     // PSVR2 build: a short pulse on one hand (grip toggle feedback); it ends by itself.
     void pulse(unsigned h,float amplitude,int64_t nanoseconds){
-        if(h>1||!session||!rumble||!applyHaptic||!synced||!(activeMask&(1u<<h)))return;
+        if(h>1||!session||!rumble||!applyHaptic||!synced||!(activeMask&(1u<<h))||GetTickCount64()<recoilUntil[h])return;
         XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};info.action=rumble;info.subactionPath=hands[h];
         XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};vibration.amplitude=amplitude;vibration.duration=nanoseconds;
         vibration.frequency=XR_FREQUENCY_UNSPECIFIED;
         if(applyHaptic(session,&info,reinterpret_cast<const XrHapticBaseHeader*>(&vibration))==XR_SUCCESS){
             ++gripApplications;pulseUntil[h]=GetTickCount64()+uint64_t(nanoseconds/1000000);
         }
+    }
+    bool weapon_pulse(unsigned hand,unsigned family,float gain,uint64_t now,bool support=false){
+        if(hand>1 || family<1 || family>3 || !synced || !(activeMask&(1u<<hand)) ||
+           !session || !rumble || !applyHaptic || gain<=0)return false;
+        const float strength[]={.67f,.85f,1.f};
+        const unsigned normalMs[]={26,40,58},maximumMs[]={46,76,100};
+        // OpenXR tops out at 1.0 amplitude. Give the upper setting a longer kick
+        // even on a heavy gun already at the amplitude limit at 150%.
+        float high=std::clamp(3.f*(gain-1.f),0.f,1.f);
+        float amplitude=gain<=1.f ? strength[family-1]*gain : strength[family-1]+(1-strength[family-1])*high;
+        float ms=gain<=1.f ? normalMs[family-1]*gain : normalMs[family-1]+(maximumMs[family-1]-normalMs[family-1])*high;
+        unsigned durationMs=unsigned(std::lround(ms*(support ? .75f : 1.f)));
+        XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};info.action=rumble;info.subactionPath=hands[hand];
+        XrHapticVibration v{XR_TYPE_HAPTIC_VIBRATION};
+        v.amplitude=gx_haptic::bound(amplitude*(support ? .55f : 1.f));
+        v.duration=durationMs*1000000LL;v.frequency=XR_FREQUENCY_UNSPECIFIED;
+        if(applyHaptic(session,&info,reinterpret_cast<const XrHapticBaseHeader*>(&v))!=XR_SUCCESS)return false;
+        recoilUntil[hand]=now+durationMs;
+        rumbling[hand]=true;
+        hapticPublication.stopped(hand); // the previous continuous command was replaced
+        return true;
     }
     // Spatial delivery does not replay or renew the game's cached general motors.
     bool spatial_rumble(float left,float right){
@@ -228,6 +262,7 @@ public:
             if(!synced||!(activeMask&(1u<<h)))continue;
             if(!session||!rumble||!applyHaptic||!stopHaptic){accepted=false;continue;}
             const uint64_t issuedAt=GetTickCount64();
+            if(issuedAt<recoilUntil[h])continue;
             if(!hapticPublication.known(h,issuedAt)){accepted=false;continue;}
             if(hapticPublication.covers(h,amplitude[h],issuedAt))continue;
             XrHapticActionInfo info={};info.type=XR_TYPE_HAPTIC_ACTION_INFO;info.action=rumble;info.subactionPath=hands[h];
@@ -248,6 +283,8 @@ public:
             if(session&&currentProfile&&pathString&&XR_SUCCEEDED(currentProfile(session,hands[h],&st))&&st.interactionProfile!=XR_NULL_PATH&&
                XR_SUCCEEDED(pathString(instance,st.interactionProfile,XR_MAX_PATH_LENGTH,&n,text)))out+=text;
             else out+="none";
+            if(!h)touchProfile=!strcmp(text,"/interaction_profiles/oculus/touch_controller") ||
+                !strcmp(text,"/interaction_profiles/meta/touch_controller_plus");
         }
         return out;
     }
@@ -272,7 +309,7 @@ public:
         }
         return out;
     }
-    void stop_rumble(){synced=false;activeMask=0;native_rumble(0,0);}
+    void stop_rumble(){synced=false;activeMask=0;recoilUntil[0]=recoilUntil[1]=0;native_rumble(0,0);}
     // Eye gaze pose in base at time. active = the runtime reports an eye tracker bound; valid = a usable orientation.
     bool locate_gaze(XrSpace base,XrTime time,XrPosef&out,bool&active){
         active=false;if(!synced||!eyeGazeSpace||!base||time<=0)return false;
@@ -283,7 +320,7 @@ public:
         if(!(l.locationFlags&XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))return false;
         out=l.pose;return true;
     }
-    uint32_t locate(XrSpace base,XrTime time,GxPose* out,bool aim=false) {
+    uint32_t locate(XrSpace base,XrTime time,GxPose* out,bool aim=false,unsigned requested=3) {
         out[0]=out[1]=GxPose{};
         if(!synced||!base||time<=0)return 0;
         uint32_t mask=0;
@@ -291,6 +328,7 @@ public:
             XR_SPACE_LOCATION_ORIENTATION_VALID_BIT|XR_SPACE_LOCATION_POSITION_TRACKED_BIT|
             XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
         for(unsigned h=0;h<2;++h){
+            if(!(requested&(1u<<h)))continue;
             XrActionStateGetInfo g{XR_TYPE_ACTION_STATE_GET_INFO};g.action=aim?aimPose:gripPose;g.subactionPath=hands[h];
             XrActionStatePose active{XR_TYPE_ACTION_STATE_POSE};ok(poseState(session,&g,&active),"PoseState");
             const XrSpace s=aim?aimSpaces[h]:gripSpaces[h];

@@ -667,6 +667,7 @@ namespace GtavxrSuite {
         }
 
         private void Capture(SessionRecord r,Profile p){
+            Psvr2Release.RestoreLegacyJump(r);
             // Snapshot what the game left, keep the previous profile copy as history, then store the new one.
             if(r.script_host)CaptureScripts(r,p);
             if(r.asi_staged)CaptureAsi(r,p);

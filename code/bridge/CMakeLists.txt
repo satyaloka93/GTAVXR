@@ -26,6 +26,12 @@ target_compile_features(gtavxr_cheeky_gaze_shim PRIVATE cxx_std_20)
 target_compile_options(gtavxr_cheeky_gaze_shim PRIVATE /W4 /EHsc)
 target_compile_definitions(gtavxr_cheeky_gaze_shim PRIVATE NOMINMAX)
 
+add_executable(bike_vehicle_aim_test EXCLUDE_FROM_ALL tests/bike_vehicle_aim_test.cpp bike_audio.cpp)
+target_compile_features(bike_vehicle_aim_test PRIVATE cxx_std_20)
+target_compile_definitions(bike_vehicle_aim_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(bike_vehicle_aim_test PRIVATE "${OPENXR_INCLUDE_DIR}")
+target_link_libraries(bike_vehicle_aim_test PRIVATE d3d11 dxgi gdi32 user32 mmdevapi ole32)
+
 add_executable(bike_audio_test EXCLUDE_FROM_ALL tests/bike_audio_test.cpp bike_audio.cpp)
 target_compile_features(bike_audio_test PRIVATE cxx_std_20)
 target_compile_definitions(bike_audio_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

@@ -5,13 +5,13 @@ GTAVXR runs on PSVR2 with the PC adapter through **SteamVR's OpenXR runtime**. I
 ## Switch between upstream 1.0.5 and the PSVR2 port
 
 1. Install official GTAVXR **1.0.5** for GTA V Legacy. Close GTA and the Suite.
-2. Extract the fork's release ZIP beside the `GTAVXR.exe` you normally open. Double-click **Switch-GTAVXR.bat** and choose **1. Use PSVR2 port**. The switcher shows the exact launcher path and active build before you choose. [Download the PSVR2 switcher](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.2)
+2. Extract the fork's release ZIP beside the `GTAVXR.exe` you normally open. Double-click **Switch-GTAVXR.bat** and choose **1. Use PSVR2 port**. The switcher shows the exact launcher path and active build before you choose. [Download the PSVR2 switcher](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.3)
 3. Start SteamVR and open your usual GTAVXR shortcut. Use your existing Suite profile and select **Play**. The matching rider loads automatically.
 4. To go back, close GTA and the Suite, run the same switcher and choose **2. Restore upstream 1.0.5**. Keep the verified `GTAVXR.upstream-1.0.5.exe.bak` beside your launcher.
 
 The switcher updates one launcher. The port stages its bridge and trainer in a separate runtime folder in the Suite library. It stages the rider for the session and creates zero profile mod entries. Both modes share your ordinary profile, story saves and graphics preferences. If you installed an earlier development bridge or rider manually, restore your original 1.0.5 runtime and disable that rider for a stock comparison.
 
-You can select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
+The PSVR2.3 switcher can upgrade the published PSVR2.1 and PSVR2.2 launchers directly. You can also select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
 
 For a custom location, pass the launcher explicitly, for example `Switch-GTAVXR.bat -Mode Port -Launcher "D:\VR\GTAVXR.exe"`. The other modes are `Upstream` and `Status`. When run without a path, the switcher looks beside the script, then at the last file-picker selection, then in the standard installed launcher folder, then opens a file picker.
 
@@ -50,10 +50,11 @@ The startup log line `XR_INPUT_BOUND` lists exactly what SteamVR bound to each a
 | GTA pause menu (map, settings) | VR menu → **Game Menu** |
 | Recenter | VR menu → **Recenter** |
 | Menu navigation | Stick to move, **Cross** to select, **Circle** to go back |
-| Move / turn | Left stick / right stick |
+| Move / turn | Left stick / right stick. On foot, push the left stick fully forward to sprint. Ease back for normal analog movement. |
+| Jump / vault on foot | Press **Cross** on the right controller. In menus, right **Cross** confirms. Left **Square** also jumps with the default layout. |
 | **D-pad** | **Touch Triangle (don't click) + push the right stick** (Up = phone in GTA). Turning is blocked while you touch Triangle. |
 | Context action (primary / secondary) | Hold **L3** + **Cross** / **Circle** |
-| Stealth | Tap **L3** |
+| Crouch / stealth on foot | Tilt the **right stick down** to toggle. Return it to centre before the next tilt. Opening the trainer suspends this gesture until you close it and centre the stick. |
 | Take cover | Hold **L3** about 0.5 s near cover |
 | Special ability | Double-click **L3** |
 | Phone | Tap **R3**. In the phone: right stick, **Cross** to select, **Circle** to go back. |
@@ -69,8 +70,9 @@ The startup log line `XR_INPUT_BOUND` lists exactly what SteamVR bound to each a
 | Scope zoom | Right stick up / down |
 | Grab / throw objects | Hold **L1/R1** near an object; release while moving to throw |
 | Punch | Hold **L1/R1 + L2/R2** (fist), then swing |
-| Driving | Tracked steering: hold **L1/R1** on the wheel. **R2** accelerates, **L2** brakes. |
-| Aim from the driver's seat | Hold **R1**, fire with **R2** |
+| Driving in cockpit view | Grip near the wheel with **L1/R1**. In toggle mode, tap again to release. **R2** accelerates and **L2** brakes. |
+| Aim from the driver's seat | Car with tracked steering: **R1 + R2** just outside the wheel grab zone to equip, release both, then **R2** to fire. Repeat the chord to holster. Bikes use the same chord off the bar. Choose **Hold R1** independently for either vehicle type in Trainer. |
+| Weapon wheel in a vehicle | Reach beside or just behind your right ear, squeeze and hold **R1**, tilt the right stick to select, then release **R1**. |
 | Radio wheel in vehicle | Left shoulder, hold **L1**, tilt the left stick |
 | Aircraft | **Cross** fires, **Square** cycles weapons, grip the cockpit controls |
 | Parachute | **Cross** (Normal), or grip the ripcord (Immersive) |
@@ -80,11 +82,21 @@ Square, Triangle, Cross, Circle, L3 and R3 can be remapped per context under **V
 
 ## Bike grips and rider fit
 
-Use cockpit view. The bundled rider reads the left and right grip bones on the current bike. Engine vibration follows the stereo audio separately for each controller while that hand is latched.
+On foot, move the empty controller to the support point and hold its trigger (or its grip if **Free hand buttons → Grip for support** is selected). For a pistol, bring the hands together before squeezing. Compatible compact SMGs use a point farther forward. A short click confirms support. While supported, shots give the supporting hand a smaller kick. **Settings → Haptics** scales shot amplitude and duration. At 200% the firing controller gets full OpenXR amplitude.
+
+**Bike Weapon Grip** and **Car Weapon Grip** are separate choices in **Trainer → Settings → Bike & Vehicle Settings**. Both default to **Toggle R1 + R2**. On a bike, hold R1 just outside the right bar’s grab zone and squeeze R2 to equip. Release both buttons, then pull R2 again to fire. Repeat the chord to holster. In **Hold R1** mode, start a fresh grip away from the control, keep R1 down to aim and release R1 to holster. A trigger already held for throttle must be released before firing. **Stick throttle while aiming** uses left stick forward for throttle and back for braking or reverse. On bicycles, forward pedals and back applies the rear brake while the weapon is drawn. The wheel and handlebar grip toggle is a separate setting.
+
+In a car with tracked steering, squeeze near the rim to grab. The left hand at nine o’clock and the right hand at three o’clock have a 19 cm grab distance. The rest of the rim uses 14 cm. Each hand keeps the point on the rim where you squeezed. Reaching near nine and three or ten and two selects those positions. Either hand can steer. Steering uses the car model’s wheel travel when available and responds as soon as you reverse from full lock. In toggle mode the next near squeeze and release lets go. Just outside the grab zone, hold **R1** and squeeze **R2** to equip the selected drive-by weapon. Release both buttons. The weapon stays equipped and a new **R2** pull fires. Repeat **R1 + R2** to holster, including near the wheel. If R2 is already down as the accelerator, release it before squeezing it for the chord. Cars and motorcycles route engine feedback to each gripping hand. With the radio off, each hand gets its side of the game’s stereo bass. With a station selected, engine RPM and throttle drive vibration while the radio plays normally.
+
+With **Auto Fit** on a motorcycle or bicycle, the rider samples the parked spine angle. While riding, it limits additional forward tuck. On bicycles it also measures how far the neck moves toward the bars as the hips advance during a pedal stroke. This uses the parked posture even when the full bicycle fit is deferred. Steering, pedaling and the headset keep their normal movement.
+
+On a bicycle with **Rider Pose** set to **Auto Fit**, sit still in cockpit view and latch both grips. The fork fits the spine and neck to your headset position, then saves the angles for this bicycle model and rider once it verifies the eye position, collar clearance and both grips. The fit returns on remount and follows GTA’s pedaling and standing animations. **Refit This Bike** repeats the measurement.
+
+Use cockpit view. The bundled rider reads the left and right grip bones on the current bike. Engine feedback is active on each latched hand as described above.
 
 Bring each controller near its side of the handlebar and tap its grip button (L1 or R1). Bring the controller within 15 cm of the corresponding grip marker. GTA’s riding animation takes over that hand when it latches. The free hand follows your controller within reach of its animated shoulder. The companion measures the rider’s arm length from a bent elbow. Tap that button again to free the hand. With both hands attached, hold your normal riding position for a quarter second to establish straight ahead. Bringing the right hand back relative to the left steers right. At the default sensitivity, for maximum steering move each hand about 5 cm in opposite directions. Moving both hands together lets you shift your body while riding straight. With one hand attached you can steer with the stick.
 
-Open **VR Menu → Trainer → Settings → Bike & Vehicle Settings** for riding controls. **Take Test Picture (10s)** is on the main Settings page. Close Trainer and look at the problem. Both eye images save in the current Suite session’s `native/activation-*` folder.
+Open **VR Menu → Trainer → Settings → Bike & Vehicle Settings** for riding controls. **Take Test Picture (10s)** is on the main Settings page. Close Trainer and look at the problem. Both eye images save in the current Suite session’s `native/activation-*` folder. The matching text file records the vehicle model or on-foot state, equipped and selected weapon names and hashes, and any recently confirmed support hand.
 
 | Setting | Effect |
 | --- | --- |

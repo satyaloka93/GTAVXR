@@ -36,6 +36,11 @@ class TestPortSession {
                 version.runtime.Add(blobs.PutFile(dest,entry.FullName));
             }
         }
+        // The existing installation already has a fork runtime from an earlier drive.
+        // Seed the fixture with a different, valid bridge in that same cache location.
+        var cached = Path.Combine(Path.GetDirectoryName(stock),"psvr2-1.0.5-fork-bike-aim");
+        Directory.CreateDirectory(cached);
+        File.Copy(Path.Combine(stock,Bridge),Path.Combine(cached,Bridge));
         var profile=new Profile { id="rider-test", mods=new List<string>() };
         var lib=new Library(env);
         lib.SaveProfile(profile);
@@ -48,19 +53,28 @@ class TestPortSession {
             if(legacy) mods.Add(new ModManifest { name="Old rider", kind="script", script_files=new List<FileRef>{existing} });
             var r=new SessionRecord { id=Ids.New(), script_host=true, session_mode="suite",settings_mode="suite",runtime_name="SteamVR", dlss_dir=env.Dir("dlss") };
             r.vr_settings=Path.Combine(env.Dir("sessions/"+r.id),"vr-settings.ini");
-            File.WriteAllText(r.vr_settings,"[Graphics]\r\nupscale=1");
+            string settings="[VR]\r\nbutton_map_foot165="+(legacy ? "82" : "0")+"\r\n[Graphics]\r\nupscale=1";
+            File.WriteAllText(r.vr_settings,settings);
             Call(session,"StageScripts",r,profile,version,mods);
-            Check(r.scripts_placed.Count==1 && SafeFs.Hash(Path.Combine(retail,Rider))=="E2C3DD7593E6E287195781CD213216771D23A64012763B02A2E31E53AFDBA08F","rider staging");
+            Check(r.scripts_placed.Count==1 && SafeFs.Hash(Path.Combine(retail,Rider))=="794C915F30AB8CC36F4A5AF7FAD076D7C4335E598DB6753940927F2AC3B40CED","rider staging");
             ProcessStartInfo launch=null;
             session.Starter=info=>{launch=info;throw new OperationCanceledException("captured");};
             try { Call(session,"Launch",r,profile,version,mods,null); } catch(OperationCanceledException) {}
+            Check(File.ReadAllText(r.vr_settings)==settings && !File.Exists(r.vr_settings+".fork-jump"),"launch replaced menu confirm or custom binding");
+            // A previous launcher could leave its temporary override in a session awaiting recovery.
+            if(legacy){
+                File.WriteAllText(r.vr_settings+".fork-jump","");
+                File.WriteAllText(r.vr_settings,VrIni.Set(settings,"button_map_foot165","83"));
+                Call(session,"Capture",r,null);
+                Check(VrIni.Get(File.ReadAllText(Path.Combine(Path.GetDirectoryName(r.vr_settings),"recovered-profile","vr-settings.ini")),"button_map_foot165")=="80","old session recovery lost another binding");
+            }
             Check(launch!=null && launch.Arguments.Contains("-gtavxrScriptHost"),"script host argument");
             var vars=launch.EnvironmentVariables;
             Check(vars["GTAVXR_SCRIPTS_PATH"]==r.scripts_host && File.Exists(Path.Combine(r.scripts_host,"ScriptHookVDotNet3.dll")),"script host session");
             Check(vars["GTAVXR_DLSS_DIR"]==r.dlss_dir && vars["CHEEKY_OPENXR_LAYER_DISABLE"]=="1","launch environment");
             string bridge=vars["GTAVXR_BRIDGE_PATH"], folder=Path.GetDirectoryName(bridge);
-            Check(SafeFs.Hash(bridge)=="B238E4487F77C5D0A280CCBF8277FD5485264FE2B904CBA36AEE310240F97F96","bridge");
-            Check(SafeFs.Hash(Path.Combine(folder,Trainer))=="87F19F826DD2083925C6314DAFC013CEC760AAA09CD7C218626F7D38C77E4D3B","trainer");
+            Check(SafeFs.Hash(bridge)=="C97F32129785D285ED3BE3C328D907BAD4918960900B5C234D2510FD62F62150","bridge");
+            Check(SafeFs.Hash(Path.Combine(folder,Trainer))=="DD9461560FA97615DBF51CBDDD2EFE54C047EE9293A0DD04ACCD37F4B1299987","trainer");
             Check(File.Exists(vars["GTAVXR_LOADER_PATH"]) && File.Exists(Path.Combine(folder,"GTAVXRHost.dll")),"runtime companions");
             Check(SafeFs.Hash(Path.Combine(stock,Bridge))=="72BE2E090D0423D2EB446F38868E71A395BB164EEA87F9D75CC4EA15DA0A7517","stock bridge");
             Check(SafeFs.Hash(Path.Combine(stock,Trainer))=="DDB783DD8ECA25E23D440EA9419B4A82377150BA92F2FCA78B95625E6DA71483","stock trainer");
@@ -69,6 +83,15 @@ class TestPortSession {
             Check(!File.Exists(Path.Combine(lib.ScriptsDir(profile.id),Rider)) && !File.Exists(Path.Combine(retail,Rider)) && File.ReadAllText(Path.Combine(retail,"retail.txt"))=="original","scripts cleanup");
             Check(lib.Mods().Count==0 && lib.Profile(profile.id).mods.Count==0,"profile mod list");
         }
+        var oldRider=new ModManifest {id="legacy-crouch",kind="script",loadable=true,script_api="v3",script_files=new List<FileRef>{existing}};
+        lib.SaveMod(oldRider);profile.mods.Add(oldRider.id);lib.SaveProfile(profile);
+        var diagnostics=new List<string>();var omitted=new List<string>();
+        var active=(List<ModManifest>)Call(session,"CompatibleMods",profile,version,new PlayOptions(),diagnostics,omitted);
+        Check(active.Count==0 && diagnostics.Count==0 && omitted.Count==0 && lib.Profile(profile.id).mods.Contains(oldRider.id),"duplicate legacy rider preflight");
+        oldRider.script_files.Add(existing);lib.SaveMod(oldRider);
+        Call(session,"CompatibleMods",profile,version,new PlayOptions(),diagnostics,omitted);
+        Check(omitted.Contains(oldRider.id) && diagnostics.Count!=0,"mixed script package escaped compatibility checks");
+        Console.WriteLine("PASS legacy crouch selection and mixed package preflight");
         Console.WriteLine("PASS port session staging, launch contract, existing rider deduplication, graphics and stock runtime preservation, and scripts cleanup");
     }
 }

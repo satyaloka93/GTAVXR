@@ -21,6 +21,58 @@ struct Zone
     static bool keeps(double up) { return up < -.12; }
 };
 
+// R1 has two meanings in the driver's seat. Decide on the physical press and
+// keep that decision until release, even if the hand moves across the bar.
+class BikeRightGrip {
+public:
+    enum Route { None, Handlebar, VehicleAim };
+    Route update(int vehicle,bool tracked,bool approaching,double metres,float raw) {
+        const bool down=raw>=(down_ ? .45f : .65f);
+        if (!vehicle || !tracked || !down || vehicle!=vehicle_) route_=None;
+        if (vehicle && tracked && down && !down_)
+            route_=!approaching && metres>=.25 ? VehicleAim : Handlebar;
+        vehicle_=vehicle;
+        down_=down;
+        return route_;
+    }
+private:
+    int vehicle_=0;
+    bool down_=false;
+    Route route_=None;
+};
+
+// Route a physical right-hand squeeze exactly once. A prior throttle pull must
+// return to neutral before it can become a shot, including in hold-to-aim mode.
+struct WeaponAim {
+    bool equipped=false,candidate=false,draining=false,waitForGrip=false;
+    bool pressed=false,triggerDown=false,waitForTrigger=false;
+    bool guarding()const{return candidate || draining || waitForTrigger;}
+    void update(bool valid,bool away,bool chord,float grip,float& trigger){
+        const bool down=grip>=(pressed ? .45f : .65f);
+        const bool pull=trigger>=(triggerDown ? .20f : .55f);
+        if(!valid){
+            draining=draining || equipped || candidate;
+            equipped=candidate=false;waitForGrip=true;
+        }else{
+            if(!down)waitForGrip=false;
+            if(trigger<.20f)waitForTrigger=false;
+            if(draining && !down && trigger<.20f)draining=false;
+            if(!down || (!equipped && !away))candidate=false;
+            if(down && !pressed && !waitForGrip && !draining && (away || equipped)){
+                if(chord)candidate=true;
+                else{equipped=true;waitForTrigger=trigger>=.20f;}
+            }
+            if(chord && candidate && pull && !triggerDown){
+                equipped=!equipped;candidate=false;draining=true;
+            }
+            if(!chord && equipped && !down){
+                equipped=false;draining=trigger>=.20f;
+            }
+        }
+        pressed=down;triggerDown=pull;
+        if(guarding() || (equipped && !pull))trigger=0;
+    }
+};
 class Latch
 {
   public:
@@ -71,13 +123,13 @@ class Latch
         }
         return ev;
     }
+    void releaseHand(unsigned h) {
+        latched_[h]=wasLatched_[h]=pending_[h]=false;
+        awayAt_[h]=0;
+    }
     void release()
     {
-        for (unsigned h = 0; h < 2; ++h)
-        {
-            latched_[h] = wasLatched_[h] = pending_[h] = false;
-            awayAt_[h] = 0;
-        }
+        for (unsigned h=0;h<2;++h) releaseHand(h);
     }
     bool latched(unsigned h) const { return h < 2 && latched_[h]; }
 

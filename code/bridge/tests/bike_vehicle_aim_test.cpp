@@ -1,0 +1,589 @@
+// Runs the release bridge's input path without opening an XR session or launching GTA.
+#include "../session.h"
+#include <cstdio>
+#include <cstdlib>
+
+static void check(bool ok,const char* message) {
+    if(!ok){std::fprintf(stderr,"%s\n",message);std::exit(1);}
+}
+namespace native_xr {
+struct HapticTestRuntime {
+    inline static int pulses[2]{}, stops[2]{};
+    inline static XrHapticVibration last[2]{};
+    static XrResult XRAPI_PTR apply(XrSession,const XrHapticActionInfo* info,const XrHapticBaseHeader* v){
+        unsigned hand=unsigned(info->subactionPath-1);
+        ::check(hand<2 && v->type==XR_TYPE_HAPTIC_VIBRATION,"invalid OpenXR haptic route");
+        ++pulses[hand];last[hand]=*reinterpret_cast<const XrHapticVibration*>(v);
+        return XR_SUCCESS;
+    }
+    static XrResult XRAPI_PTR stop(XrSession,const XrHapticActionInfo* info){
+        ++stops[info->subactionPath-1];return XR_SUCCESS;
+    }
+    static void run(){
+        Session xr;
+        auto& a=xr.actions;
+        a.synced=true;a.activeMask=a.triggerActive=3;
+        a.hands[0]=1;a.hands[1]=2;a.session=(XrSession)1;a.rumble=(XrAction)1;
+        a.applyHaptic=apply;a.stopHaptic=stop;
+        const auto now=GetTickCount64();GxInput in{};in.trigger[1]=.9f;
+        weaponFeedback(2,0,false,now);
+        ::check(xr.update_weapon_haptics(in,true,false,now) && !pulses[0] && !pulses[1],"dry press issued recoil");
+        weaponFeedback(2,2,false,now);xr.nextWeaponGain=now+2000;
+        ::check(xr.update_weapon_haptics(in,true,false,now) && !pulses[0] && pulses[1]==1 &&
+              last[1].duration==40000000 && last[1].amplitude==.85f,"one-handed right shot delivery");
+        xr.update_weapon_haptics(in,true,false,now);
+        a.native_rumble(0,0);a.spatial_rumble(0,.3f);
+        ::check(pulses[1]==1 && !stops[1],"recoil repeated, shortened or overwritten");
+        weaponFeedback(1,2,true,now);
+        gx_bike::BassFrame engine{};engine.side[0].amplitude=.25f;engine.side[0].hz=60;
+        xr.update_weapon_haptics(in,true,true,now);a.audio_rumble(engine);
+        ::check(pulses[0]==1 && last[0].frequency==60 && pulses[1]==2 && last[1].duration==26000000,
+              "left engine and right drive-by recoil collided");
+        weaponFeedback(3,1,false,now);xr.update_weapon_haptics(in,true,false,now);
+        ::check(pulses[0]==2 && last[0].duration==58000000 && last[0].amplitude==1,"left weapon recoil");
+        weaponFeedback(2,2,false,now);xr.update_weapon_haptics(in,false,false,now);
+        weaponFeedback(2,2,false,now);xr.update_weapon_haptics(in,true,false,now+250);
+        ::check(pulses[1]==2 && pulses[0]==2,"lost focus or stale shot replayed");
+        a.stop_rumble();::check(stops[0] && stops[1],"focus loss failed to stop recoil");
+        weaponFeedback(0,0,false,now);
+        a.synced=a.psvr2=xr.running=xr.anchored=true;
+        a.activeMask=3;xr.state=XR_SESSION_STATE_FOCUSED;in.active_hands=3;
+        GxRumble pad{};pad.size=sizeof(pad);pad.version=1;pad.heavy=.5f;pad.light=.25f;
+        xr.set_native_rumble(pad);in.trigger[1]=0;
+        xr.finish_input(in);
+        ::check(pulses[0]==3 && pulses[1]==3,"ordinary on-foot gamepad feedback lost");
+        weaponFeedback(2,2,false,GetTickCount64());xr.set_native_rumble(pad);in.trigger[1]=.9f;
+        xr.finish_input(in);
+        ::check(pulses[0]==3 && pulses[1]==4 && stops[0]>=2 && last[1].duration==40000000,
+                "gamepad fire crossfeed leaked into the free hand");
+        xr.set_native_rumble(pad);xr.finish_input(in);
+        ::check(pulses[0]==3 && pulses[1]==4,"gamepad tail overwrote single shot");
+        a.triggerActive=2;in.active_hands=2;xr.finish_input(in);
+        ::check((fireInput(GetTickCount64())&70)==66,"right-only controller lost haptics or changed fire guard");
+        weaponFeedback(0,0,false,GetTickCount64());
+        gx_support105::Snapshot pub{};
+        pub.sequence=73;pub.epoch=9;pub.generation=73;pub.mask=3;
+        pub.owners[0]=gx_hand_context::SUPPORT;pub.owners[1]=gx_hand_context::WEAPON;
+        auto& c=pub.hands[0];c.targetId=pub.tokens[0]=123;c.sequence=73;c.generation=73;c.identityEpoch=9;
+        c.targetRevision=1;c.hand=0;c.owner=gx_hand_context::SUPPORT;c.action=gx_hand_context::RELEASE_SUPPORT;
+        c.input=gx_hand_context::LEFT_TRIGGER_RELEASE;c.canExecute=c.availabilityKnown=true;
+        strcpy_s(c.label,"Apoyo");strcpy_s(c.binding,"LT");
+        xr.supportPublication=&pub;in.sequence=74;in.active_hands=a.activeMask=a.triggerActive=a.gripActive=3;
+        in.trigger[0]=1.f;
+        int left=pulses[0],right=pulses[1];
+        weaponFeedback(2,0,false,now);
+        xr.update_weapon_haptics(in,true,false,now);
+        xr.update_weapon_haptics(in,true,false,now);
+        ::check(pulses[0]==left+1 && pulses[1]==right,"support confirmation duplicated or missing");
+        weaponFeedback(2,1,false,now);xr.update_weapon_haptics(in,true,false,now);
+        ::check(pulses[0]==left+2 && pulses[1]==right+1 && last[0].amplitude<last[1].amplitude &&
+                last[0].duration<last[1].duration,"accepted support did not override wrist ambiguity");
+        in.trigger[0]=0;in.grip[0]=1;
+        weaponFeedback(2,2,false,now);xr.update_weapon_haptics(in,true,false,now);
+        ::check(pulses[0]==left+2 && pulses[1]==right+2,"released support hand buzzed on shot");
+        c.input=gx_hand_context::HAND_GRIP_RELEASE;
+        ::check(gx_support105::heldHand(pub,in,3,3)==0,"swapped support button lost");
+        pub.owners[0]=gx_hand_context::WEAPON;
+        ::check(gx_support105::heldHand(pub,in,3,3)<0,"dual wield counted as support");
+        pub.owners[0]=gx_hand_context::SUPPORT;in.sequence=80;
+        ::check(gx_support105::heldHand(pub,in,3,3)<0,"stale support replayed");
+        weaponFeedback(0,0,false,now);
+
+        wchar_t dir[MAX_PATH],ini[MAX_PATH],previous[32768];
+        const DWORD had=GetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",previous,32768);
+        ::check(GetTempPathW(MAX_PATH,dir) && GetTempFileNameW(dir,L"gxh",0,ini) &&
+                SetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",ini),"temporary strength settings");
+        for(unsigned family=1;family<=3;++family){
+            float oldAmplitude=0;XrDuration oldDuration=0;
+            for(auto percent : {L"100",L"150",L"200"}){
+                ::check(WritePrivateProfileStringW(L"VR",L"haptic_percent",percent,ini)!=0,"write strength setting");
+                a.weapon_pulse(1,family,gx_bike::hapticGain(false),now);
+                ::check(last[1].amplitude>=oldAmplitude && last[1].duration>oldDuration,"setting did not increase delivered recoil");
+                oldAmplitude=last[1].amplitude;oldDuration=last[1].duration;
+            }
+            ::check(last[1].amplitude==1.f && (family!=2 || last[1].duration==76000000),"max strength");
+        }
+        SetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",had ? previous : nullptr);DeleteFileW(ini);
+        std::puts("PASS real INI 100/150/200 across all weapon pulses, support confirm, swapped binding, release and dual-wield exclusion");
+        std::puts("PASS OpenXR hand, amplitude, duration, focus, duplicate prevention and concurrent road feedback");
+    }
+};
+}
+int main(int argc,char** argv) {
+    const bool quest=argc==2 && std::string(argv[1])=="quest";
+    native_xr::HapticTestRuntime::run();
+    using namespace native_xr;
+    using namespace gx_eye_chain;
+    const char* levels[]={"off","quality","balanced","performance","ultra","off","quality"};
+    const int ngxModes[]={-1,2,1,0,3,-1,2};
+    const unsigned expectedWidths[]={3400,2264,1968,1696,1128,3400,2264};
+    for(unsigned i=0;i<7;++i){
+        const auto level=ParseUpscale(levels[i]);
+        uint32_t width,height;
+        check(RenderSize(3400,3464,level,width,height) && width==expectedWidths[i] &&
+              NgxSrQuality(level)==ngxModes[i],"launcher mode, render size and NVIDIA SR quality disagree");
+    }
+    Session xr;
+    xr.running=xr.anchored=true; xr.state=XR_SESSION_STATE_FOCUSED;
+    xr.actions.psvr2=!quest; xr.actions.questSystem=quest; xr.actions.stickActive=2; stealthOnFoot=true;
+    auto gait=[&](float x,float y,unsigned buttons=0){
+        crouchReportMs=GetTickCount64();
+        GxInput in{};in.head_valid=1;in.active_hands=3;in.buttons=buttons;
+        in.stick[0][0]=x;in.stick[0][1]=y;xr.finish_input(in);
+        check(in.stick[0][1]==y && in.stick[0][0]==x && in.buttons==buttons,"gait altered analog movement or face binding");
+        return takeStealthControls(16|64,GetTickCount64());
+    };
+    xr.actions.stickActive=3;
+    check(gait(1,0)==0 && gait(0,-1)==0 && gait(0,.89f)==0 && gait(0,.91f)==4 &&
+          gait(0,.88f,GX_A)==12 && gait(0,.84f,GX_A)==8 && gait(0,0)==0,"sprint direction, threshold or primary binding");
+    check(gait(0,1)==4 && !readFootSprint(GetTickCount64()+125) && !takeStealthControls(16|32,GetTickCount64()),
+          "stale or legacy sprint signal");
+    seatSeated=true;check(gait(0,1,GX_A)==0,"seated throttle became sprint");seatSeated=false;
+    xr.actions.modifierActive=true;check(gait(0,1)==0,"D-pad chord sprinted");xr.actions.modifierActive=false;
+    xr.actions.stickActive=2;check(gait(0,1)==0,"missing left stick sprinted");
+    auto foot=[&](float y,uint32_t buttons=0){
+        crouchReportMs=GetTickCount64();
+        GxInput in{};in.active_hands=3;in.head_valid=1;in.buttons=buttons;in.stick[1][1]=y;
+        xr.finish_input(in);
+        check(in.buttons==buttons,"crouch filter consumed an L3 action or chord");
+        return takeStealthControls(16|32,GetTickCount64());
+    };
+    check(foot(0)==0,"keyboard duck suppressed without Sense L3 or menu");
+    check(foot(0,GX_LCLICK)==2 && foot(0)==2 && foot(-.9f)==3 && foot(-.9f)==2,"on-foot right flick or native duck mask");
+    check(foot(0,GX_LCLICK|GX_A)==2 && foot(0,GX_LCLICK|GX_RCLICK)==2,"context and menu chord");
+    GxOverlay overlay{};overlay.size=sizeof(overlay);overlay.version=3;overlay.visible=1;
+    stealthRequest=GetTickCount64();xr.set_overlay(overlay);
+    check(takeStealthControls(16|32,GetTickCount64())==2 && foot(0)==2 && foot(-1)==2,"trainer gesture or queued request escaped");
+    overlay.visible=0;xr.set_overlay(overlay);
+    check(foot(-1)==2 && foot(0)==2 && foot(-1)==3,"trainer close requires a fresh gesture");
+    check(takeStealthControls(16,GetTickCount64())==0 && takeStealthControls(32,GetTickCount64())==0 &&
+          takeStealthControls(16|32,GetTickCount64()+550)==0,"duck mask outside eligible context");
+    xr.actions.modifierActive=true;
+    foot(0);check((foot(-1)&1)==0,"D-pad down triggered crouch");
+    xr.actions.modifierActive=false;
+    auto jump=[&](unsigned buttons){
+        crouchReportMs=GetTickCount64();
+        GxInput in{};in.head_valid=1;in.active_hands=2;in.buttons=buttons;
+        xr.finish_input(in);
+        check(in.buttons==buttons,"jump rewrote a face button or menu chord");
+        return (takeStealthControls(16|128,GetTickCount64())&16)!=0;
+    };
+    check(!jump(0) && jump(GX_A) && !jump(GX_A) && !jump(0) && !jump(GX_X),"fresh right jump or left face button");
+    GxOverlay trainer{};trainer.size=sizeof(trainer);trainer.version=3;trainer.visible=1;xr.set_overlay(trainer);
+    check(!jump(0) && !jump(GX_A),"trainer select jumped");
+    trainer.visible=0;xr.set_overlay(trainer);
+    check(!jump(GX_A) && !jump(0) && jump(GX_A),"held trainer select escaped on close");
+    xr.panel=true;check(!jump(0) && !jump(GX_A),"panel confirm jumped");xr.panel=false;
+    xr.cheekyMenuOpen=true;check(!jump(0) && !jump(GX_A),"Cheeky confirm jumped");xr.cheekyMenuOpen=false;
+    check(!jump(0) && !jump(GX_LCLICK|GX_A) && !jump(GX_A),"chord became jump on release");
+    check(!jump(0) && jump(GX_A),"gameplay jump failed to rearm");
+    std::puts("PASS native confirm preserved in VR menus, held confirm on return, fresh gameplay jump and right-only input");
+    xr.actions.psvr2=xr.actions.questSystem=false;
+    check(foot(0,GX_LCLICK)==0,"other controller duck disabled");
+    stealthOnFoot=false;
+    std::puts("PASS L3 duck suppression, trainer open/close and fresh right-stick gesture");
+    seatSeated=true; scriptVehicle=3;
+    xr.running=xr.anchored=true; xr.state=XR_SESSION_STATE_FOCUSED;
+    xr.frame=xr.hudHandFrame=10; xr.hudHandMask=3; xr.markerVehicle=17;
+    xr.barTargets[0]=gx_bike::point(-.28,.80,-.35);
+    xr.barTargets[1]=gx_bike::point(.28,.80,-.35);
+    float bikeTrigger=0;
+    auto read=[&](double distance,float l,float r,float trigger,float throttle) {
+        const auto now=GetTickCount64();crouchReportMs=xr.markerTick=xr.last_pose_tick=now;
+        xr.hudGrip[0]=xr.bikeVisualGrip[0]=xr.barTargets[0];
+        xr.hudGrip[1]=xr.barTargets[1];xr.hudGrip[1].x+=distance;
+        xr.bikeVisualGrip[1]=xr.hudGrip[1];
+        GxInput in{};in.active_hands=3;in.head_valid=1;in.head=gx_bike::point(0,1.4,0);
+        in.grip[0]=l;in.grip[1]=r;in.trigger[1]=trigger;in.stick[0][1]=throttle;
+        xr.vehicle_grip(in);
+        bikeTrigger=in.trigger[1];
+        check(in.stick[0][1]==throttle,"left stick throttle changed");
+        return in.grip[1];
+    };
+    read(.07,1,1,0,0);check(xr.barHeld==3 && !bikeAimVehicle,"two-hand grip");
+    read(.07,0,0,0,0);
+    check(read(.21,0,1,0,1)==0 && !bikeAimVehicle,"grip alone drew in bike toggle mode");
+    check(read(.21,0,1,.8f,1)==1 && !bikeTrigger && xr.barHeld==1 && bikeAimVehicle==17,"bike draw chord");
+    check(read(.07,0,0,.8f,1)==1 && !bikeTrigger,"bike chord fired before release");
+    check(read(.07,0,0,0,0)==1 && bikeAimVehicle==17,"bike aim was not latched");
+    xr.actions.psvr2=!quest;xr.actions.questSystem=quest;
+    xr.actions.gripActive=xr.actions.triggerActive=3;
+    GxInput heldAim{};heldAim.active_hands=3;
+    xr.finish_input(heldAim);
+    xr.driveStickSettingCheck=GetTickCount64()+10000;xr.actions.stickActive=1;
+    heldAim.stick[0][1]=.8f;xr.finish_input(heldAim);
+    check(drivebyTarget.readStick(17,GetTickCount64())==.8f && heldAim.stick[0][1]==.8f,"missing original stick before script claim");
+    xr.finish_input(heldAim);check(heldAim.stick[0][1]==.8f && drivebyTarget.readStick(17,GetTickCount64())==.8f,
+        "armed bike lost stock throttle after the script read");
+    heldAim.stick[0][1]=-.7f;xr.finish_input(heldAim);
+    check(heldAim.stick[0][1]==-.7f && drivebyTarget.readStick(17,GetTickCount64())==-.7f &&
+          drivebyTarget.readStick(18,GetTickCount64())==2.f && drivebyTarget.readStick(17,GetTickCount64()+150)==2.f,"bike brake or ownership");
+    xr.driveStickEnabled=false;heldAim.stick[0][1]=1;xr.finish_input(heldAim);
+    check(heldAim.stick[0][1]==1 && drivebyTarget.readStick(17,GetTickCount64())==2.f,"disabled setting kept driving");
+    xr.driveStickEnabled=true;
+    check(xr.drivebyOwner==17,"latched bike weapon did not acquire right aim");
+    GxFrame riderFrame{};riderFrame.reference=gx_panel::identity();
+    const double bikeCamera[16]={1,0,0,0, 0,0,1,0, 0,-1,0,0, 10,20,30,1};
+    GxHandTargets aimHands{};aimHands.valid_mask=2;aimHands.local[1].qy=-std::sqrt(.5);aimHands.local[1].qw=std::sqrt(.5);
+    hand_world(riderFrame,bikeCamera,aimHands);
+    float bikeRay[6]{};
+    drivebyTarget.publish(17,aimHands.world[1],300);
+    check(drivebyTarget.read(17,bikeRay,301) && std::abs(bikeRay[3]-bikeRay[0]-100)<.001 &&
+          std::abs(bikeRay[4]-bikeRay[1])<.001 && std::abs(bikeRay[5]-bikeRay[2])<.001,"bike side aim in world space");
+    check(!drivebyTarget.claimFire(17,bikeRay,301) && drivebyTarget.consumeTrigger(17,302) &&
+          drivebyTarget.claimFire(17,bikeRay,303) && !drivebyTarget.consumeTrigger(17,450),"directed shot ownership handshake");
+    const auto liveTime=GetTickCount64(); drivebyTarget.publish(17,aimHands.world[1],liveTime);
+    drivebyTarget.claimFire(17,bikeRay,liveTime);
+    GxInput fired{};fired.active_hands=3;fired.trigger[1]=.9f;
+    xr.finish_input(fired);
+    check(fired.trigger[1]==0 && (fireInput(GetTickCount64())&2) &&
+          drivebyTarget.claimFire(17,bikeRay,GetTickCount64()),"bike shot leaked forward or lost controller trigger");
+    xr.actions.psvr2=false;
+    check(read(.07,0,0,.9f,1)==1 && bikeTrigger==.9f,"bike fresh trigger did not fire");
+    read(.07,0,0,0,0);
+    check(read(.07,0,1,.8f,1)==0 && !bikeAimVehicle && !bikeTrigger && xr.barHeld==1,"bike holster near bar");
+    read(.07,0,0,0,0);
+    check(read(.07,0,1,.9f,0)==0 && xr.barHeld==3 && bikeTrigger==.9f,"bike bar priority");
+    read(.07,0,0,0,0);
+    xr.bikeChord=false;
+    check(read(.591,0,1,.8f,1)==1 && !bikeTrigger && bikeAimVehicle==17 && xr.barHeld==1,"bike hold draw fired");
+    check(read(.07,0,1,0,0)==1 && read(.07,0,1,.8f,1)==1 && bikeTrigger==.8f,"held bike aim and fresh trigger");
+    check(read(.07,0,0,.8f,1)==0 && !bikeTrigger && !bikeAimVehicle,"bike hold release");
+    read(.07,0,0,0,0);
+    xr.gripLatchEnabled=false;
+    check(read(.19,0,1,0,0)==0 && !bikeAimVehicle,"near miss equipped");
+    read(.19,0,0,0,0);
+    read(.07,0,1,0,0);check(xr.barHeld==3,"hold steering grip");
+    read(.07,0,0,0,0);check(xr.barHeld==1,"hold-mode release");
+    check(read(.575,0,1,0,1)==1 && bikeAimVehicle==17,"bike hold mode independent of steering");
+    seatSeated=false;read(.575,0,1,1,0);
+    check(!bikeAimVehicle && !xr.barHeld && !bikeTrigger,"clear and suppress on dismount");
+    read(.575,0,0,0,0);
+    seatSeated=true;scriptVehicle=0;
+    gx_car::Rim rim;rim.center=gx_panel::identity();rim.normal=gx_bike::point(0,0,1);
+    double angle=0;
+    check(std::abs(rim.measure(gx_bike::point(.26,0,.08),angle)-std::hypot(.08,.08))<1e-6 && angle==0,
+          "wheel-plane distance/angle");
+    check(rim.measure(gx_bike::point(0,0,0),angle)>.19 && !std::isfinite(angle),"hub must not steer or capture");
+    xr.reset_wheel(21);xr.gripLatchEnabled=true;
+    float delivered=0;
+    auto carRead=[&](float right,double miss,unsigned tracked=3u,float r2=0.f){
+        auto now=GetTickCount64();carReport={21,true,false,now};carDriverTick=now;xr.wheelTick=now;
+        for(unsigned h=0;h<2;++h)xr.touchWheel.point[h]={.18*std::cos(xr.wheelAngle[h]),.18*std::sin(xr.wheelAngle[h])};
+        xr.wheelTracked=tracked;xr.rimDistance[0]=.06;xr.rimDistance[1]=miss;
+        GxInput in{};in.active_hands=tracked;in.grip[1]=right;
+        in.trigger[1]=r2;in.stick[0][1]=.73f;xr.vehicle_grip(in);
+        check(in.stick[0][1]==.73f,"car throttle stick changed");
+        delivered=in.trigger[1];
+        return in.grip[1];
+    };
+    check(carRead(1,.13,3,.8f)==0 && xr.carControls.held==2 && delivered==.8f,"grab while accelerating");
+    check(carRead(0,.13,3,.8f)==0 && xr.carControls.held==2,"wheel toggled on");
+    check(carRead(1,.20,3,.8f)==0 && !xr.carControls.aiming(),"pre-held accelerator equipped");
+    carRead(1,.20,3,0);
+    check(carRead(1,.20,3,.85f)==1 && !xr.carControls.held && !delivered,"draw just outside rim consumed R2");
+    check(carRead(0,.13,3,.85f)==1 && !delivered,"releasing only grip fired");
+    check(carRead(0,.13)==1 && !delivered,"draw did not stay equipped");
+    check(carRead(0,.13,3,.85f)==1 && delivered==.85f,"deliberate shot blocked");
+    check(carRead(0,.13,3,.8f)==1 && delivered==.8f,"sustained shot blocked");
+    carRead(0,.10);
+    check(carRead(1,.10,3,.9f)==0 && !delivered && !xr.carControls.held,"holster at rim fired or grabbed");
+    check(carRead(1,.10)==0 && carRead(0,.10)==0 && !xr.carControls.held,"holster leaked to wheel");
+    xr.carChord=false;
+    check(carRead(1,.21,3,.85f)==1 && !delivered,"car hold drew and fired with pre-held throttle");
+    carRead(1,.13);
+    check(carRead(1,.13,3,.85f)==1 && delivered==.85f,"fresh pull while holding car aim");
+    check(carRead(0,.13,3,.85f)==0 && !delivered && !xr.carControls.aiming(),"car hold holster");
+    carRead(0,.13);xr.carChord=true;
+    for(double miss:{.20,.34,.57}){
+        check(carRead(1,miss)==0 && !xr.carControls.aiming(),"R1 alone drew weapon");
+        carRead(0,miss);
+    }
+    xr.gripLatchEnabled=false;
+    carRead(1,.10);
+    check(carRead(1,.10)==0 && carRead(0,.10)==0 && !xr.carControls.held,"hold steering");
+    check(carRead(1,.33,1,.9f)==0 && carRead(1,.33,3,.9f)==0,"tracking recovery drew from held buttons");
+    carRead(0,.33);
+    carRead(0,.33,1,0); // inactive actions really return zero
+    check(carRead(1,.33,3,.9f)==0 && !xr.carControls.aiming(),"reconnected while physically holding chord");
+    carRead(0,.30);
+    check(carRead(1,NAN,3,.9f)==0 && !xr.carControls.aiming(),"unknown pose authorized aim");
+    carRead(0,.30);
+    check(carRead(0,.12,1,.8f)==0 && delivered==.8f,"unarmed tracking loss interrupted throttle");
+    carRead(0,.22);
+    check(carRead(1,.22,3,.8f)==1 && !delivered,"one-frame chord in hold mode");
+    carDriverTick=0;seatSeated=false;
+    auto footRead=[&](float grip,float trigger,unsigned active){
+        GxInput in{};in.active_hands=3;in.grip[1]=grip;in.trigger[0]=in.trigger[1]=trigger;
+        xr.vehicle_grip(in,active,active);return in;
+    };
+    auto heldExit=footRead(1,.8f,3);
+    check(!heldExit.grip[1] && !heldExit.trigger[1] && !heldExit.trigger[0],"held input leaked out of car");
+    footRead(0,0,0);
+    heldExit=footRead(1,.9f,3);
+    check(!heldExit.grip[1] && !heldExit.trigger[1] && !heldExit.trigger[0],"inactive actions falsely rearmed after exit");
+    footRead(0,.1f,3);
+    check(footRead(1,0,3).trigger[1]==0 && footRead(0,.9f,3).trigger[1]==.9f,"fresh on-foot input");
+    seatSeated=true;xr.reset_wheel(21);carRead(0,.1);
+    float gameTrigger=0,gameStick=0;
+    auto frame=[&](float r1,float r2,float throttle=0.f){
+        const auto now=GetTickCount64();carReport.tick=xr.wheelTick=now;
+        GxInput in{};in.active_hands=3;in.grip[1]=r1;in.trigger[1]=r2;
+        in.stick[0][1]=throttle;xr.finish_input(in);gameTrigger=in.trigger[1];gameStick=in.stick[0][1];
+        return fireInput(GetTickCount64());
+    };
+    xr.actions.psvr2=!quest;xr.actions.questSystem=quest;
+    xr.actions.gripActive=xr.actions.triggerActive=3;
+    xr.rimDistance[1]=.21;
+    check(frame(1,.8f)==(4|8|16|32),"rider did not receive consumed draw chord");
+    float aimRay[6]{};
+    const double sideAim[16]={0,1,0,0,0,0,1,0,-1,0,0,0,12,23,34,1};
+    drivebyTarget.publish(21,sideAim,1234);
+    check(drivebyTarget.read(21,aimRay,1240) && aimRay[0]==12 && aimRay[3]==112 && aimRay[4]==23 &&
+          aimRay[5]==34 && !drivebyTarget.read(17,aimRay,1240) && !drivebyTarget.read(21,aimRay,1400),"side aim, owner or freshness");
+    drivebyTarget.publish(21,nullptr,1240);
+    check(!drivebyTarget.read(21,aimRay,1240),"lost right hand retained a target");
+    drivebyTarget.publish(21,sideAim,1241);
+    const auto carTime=GetTickCount64();
+    drivebyTarget.publish(21,sideAim,carTime);
+    check(!drivebyTarget.claimFire(21,aimRay,carTime),"car acknowledged a shot before taking over R2");
+    check(frame(0,0,.8f)==(4|8|16),"rider did not receive persistent aim");
+    check(gameStick==.8f && drivebyTarget.readStick(21,GetTickCount64())==.8f,"car accelerator before script claim");
+    check(drivebyTarget.claimFire(21,aimRay,GetTickCount64()),"car did not acknowledge R2 ownership");
+    check(frame(0,.8f,-.7f)==(2|4|8|16),"rider did not receive deliberate shot");
+    check(gameStick==-.7f && drivebyTarget.readStick(21,GetTickCount64())==-.7f,"car brake while firing");
+    check(gameTrigger==0,"car leaked a second camera-directed shot");
+    frame(0,0);
+    check(frame(1,.8f)==(4|8|32),"rider did not receive consumed holster chord");
+    frame(0,0);
+    check(!drivebyTarget.read(21,aimRay,1242) && drivebyTarget.readStick(21,GetTickCount64())==2.f,"holster retained aim or throttle");
+    check(!fireInput(GetTickCount64()+130),"stale fire permission");
+    xr.actions.psvr2=false;
+    float trigger=0;
+    for(unsigned side=0;side<2;++side){
+        gx_car::Controls controls;
+        auto hand=gx_bike::point(side ? .18 : -.18,0,.22);
+        bool pocket[2]{};pocket[side]=rim.sidePocket(hand,side);
+        check(pocket[side] && !rim.sidePocket(hand,1-side),"incorrect nine/three pocket");
+        double distances[2]{};distances[side]=rim.measure(hand,angle);
+        float squeeze[2]{};squeeze[side]=1;
+        controls.update(squeeze,trigger,1u<<side,distances,true,100,pocket);
+        check(!controls.held && !squeeze[side],"approach leaked grip");
+        hand.z=.18;distances[side]=rim.measure(hand,angle);squeeze[side]=1;
+        controls.update(squeeze,trigger,1u<<side,distances,true,115,pocket);
+        check(controls.held==(1u<<side) && !controls.aiming(),"side approach failed to grab");
+    }
+    carReport.tick=GetTickCount64()-500;
+    GxInput stale{};stale.active_hands=3;stale.grip[1]=1;xr.vehicle_grip(stale);
+    check(!stale.grip[1] && !xr.carControls.held && !current_car(GetTickCount64()).engine,"stale car fell through to aim/rumble");
+    carRead(0,.1);
+    // Match a real parked wheel in the same world-to-XR mapping the host uses.
+    GxFrame handFrame{};handFrame.reference=gx_panel::identity();
+    const double camera[16]={1,0,0,0, 0,0,1,0, 0,-1,0,0, 10,20,30,1};
+    xr.panelPlacements.vehicleValid=1;xr.panelPlacements.vehicle=gx_panel::identity();
+    xr.carEntered=GetTickCount64()-600;carReport.measured=true;
+    float geom[]={10.02f,20.50f,29.75f,0,1,0};std::copy_n(geom,6,carReport.geometry);
+    GxHandTargets targets{};targets.valid_mask=3;targets.reserved=3;
+    xr.hudGrip[1]=gx_bike::point(.27,-.25,-.48);
+    xr.gripClock[1]=.43f;xr.carControls.held=2;xr.locate_car_wheel(handFrame,camera,targets);
+    check(xr.measuredRim && xr.gripClock[1]==(quest ? 0.f : .43f) && targets.valid_mask==1 && targets.reserved==3 && std::abs(xr.wheelAngle[1])<1e-4,
+          "tracked override still targets the attached wrist or affects the map");
+
+    // Replay the failure: every close R1 squeeze was routed as a wheel grab
+    // in the bridge, while GTA rendered a pistol. Inspect the actual host input.
+    xr.reset_wheel(21);xr.gripLatchEnabled=true;
+    for(double miss:{.122381,.136695,.123112,.100691,.102796,.0243744,.131343,.121026,.0769755,.139031}){
+        check(carRead(1,miss)==0 && carRead(0,miss)==0 && xr.carControls.held==2,"toggle leaked native R1");
+        check(carRead(0,.4)==0 && xr.carControls.held==2,"moving away pulled wrist off wheel");
+        check(carRead(1,miss)==0 && carRead(0,miss)==0 && !xr.carControls.held,"release leaked native R1");
+    }
+    xr.wheelAngle[1]=3.14159265358979323846/6;
+    carRead(1,.08);carRead(0,.08);
+    const float initialClock=carCommand.clock[1];
+    xr.wheelAngle[1]-=.4;carRead(0,.08);
+    check(std::abs(carCommand.clock[1]-initialClock+.4)<.0001,"visible grasp did not rotate with steering");
+    // The helper refreshes the car lease. Set the new model travel after that
+    // refresh, then evaluate the next input with the same physical angle.
+    carReport.travelDegrees=180;
+    GxInput steady{};steady.active_hands=3;xr.vehicle_grip(steady);
+    check(std::abs(carCommand.clock[1]-initialClock+.4)<.0001,"wheel travel refresh moved a stationary grip");
+    carRead(1,.08);carRead(0,.08);
+    // Feed the final game input through a real release, grip at the right ear,
+    // stick selection away from the ear, and release. Repeat with drive-by latched.
+    auto earRead=[&](bool bike,bool ear,float grip,float trigger,float choice){
+        auto now=GetTickCount64();crouchReportMs=xr.markerTick=xr.wheelTick=xr.last_pose_tick=now;
+        carReport=bike ? CarReport{} : CarReport{21,true,false,now};carDriverTick=bike ? 0 : now;
+        scriptVehicle=bike ? 3 : 0;xr.markerVehicle=bike ? 17 : 0;
+        xr.wheelTracked=xr.hudHandMask=3;xr.hudHandFrame=xr.frame;xr.rimDistance[1]=.48;
+        xr.hudGrip[1]=ear ? gx_bike::point(.18,1.39,.09) : gx_bike::point(.5,1.08,-.48);
+        xr.bikeVisualGrip[1]=xr.hudGrip[1];GxInput in{};in.size=sizeof(in);in.version=1;
+        in.active_hands=3;in.head_valid=1;in.head=gx_bike::point(0,1.4,0);
+        in.grip[1]=grip;in.trigger[1]=trigger;in.stick[1][0]=choice;
+        xr.vehicle_grip(in);
+        check(in.stick[1][0]==choice,"selection stick consumed by driving");
+        return in;
+    };
+    for(bool bike:{false,true}){
+        xr.carChord=xr.bikeChord=true;xr.gripLatchEnabled=true;
+        earRead(bike,false,0,0,0);earRead(bike,true,0,0,0);
+        check(earRead(bike,true,1,0,0).grip[1]==1 && xr.shoulderGrip,"native wheel never saw the shoulder press");
+        overlay.version=2;overlay.row_count=8;overlay.visible=1;xr.set_overlay(overlay);
+        auto selecting=earRead(bike,false,1,.9f,.8f);
+        check(selecting.grip[1]==1 && selecting.trigger[1]==0 && !xr.carControls.aiming() && !bikeAimVehicle,
+              "wheel selection drew or fired");
+        check(earRead(bike,false,0,0,.8f).grip[1]==0 && !xr.shoulderGrip,"native wheel never saw release");
+        overlay.visible=0;xr.set_overlay(overlay);
+        earRead(bike,false,1,0,0);earRead(bike,false,1,.9f,0);earRead(bike,false,0,0,0);
+        check(earRead(bike,true,0,0,0).grip[1]==0 && (bike ? bikeAimVehicle.load()==17 : xr.carControls.aiming()),
+              "equipped virtual grip hid native release");
+        check(earRead(bike,true,1,0,0).grip[1]==1 && xr.shoulderGrip,"armed weapon wheel failed");
+        earRead(bike,false,1,0,.85f);check(earRead(bike,false,0,0,0).grip[1]==0,"armed wheel failed to confirm");
+        check(earRead(bike,false,0,0,0).grip[1]==1,"selection discarded equipped state");
+        earRead(bike,false,1,.9f,0);earRead(bike,false,0,0,0);
+        check(!bikeAimVehicle && !xr.carControls.aiming(),"regular holster chord failed after right-ear selection");
+        xr.carChord=xr.bikeChord=false;
+        earRead(bike,true,0,0,0);
+        check(earRead(bike,true,.55f,0,0).grip[1]==.55f && xr.shoulderGrip,"hold mode took the initial ear squeeze");
+        check(earRead(bike,true,.9f,0,0).grip[1]==.9f && !bikeAimVehicle && !xr.carControls.aiming(),
+              "hold mode aimed during wheel selection");
+        earRead(bike,false,.9f,0,.85f);
+        check(earRead(bike,false,0,0,0).grip[1]==0 && !xr.shoulderGrip,"hold mode missed wheel confirmation");
+    }
+    std::puts("PASS car and bike right-shoulder weapon wheel, selection, release and equipped chord");
+    // A quarter turn clockwise, including fore/aft movement, yields right lock.
+    gx_car::Controls turn; turn.held=3;
+    double angles[2]{}; float axis=0;
+    auto move=[&](double radians,double depth){
+        for(unsigned h=0;h<2;++h){
+            double side=h ? .18 : -.18;
+            rim.measure(gx_bike::point(side*std::cos(radians),side*std::sin(radians),depth),angles[h]);
+        }
+        turn.steer(21,3,angles,axis);
+    };
+    move(0,0);check(axis==0,"initial grab steered");
+    move(0,.25);check(axis==0,"depth steered");
+    move(-.785398,0);check(axis>.49 && axis<.51,"clockwise steering reversed or doubled");
+    turn.held=2;move(-1.570796,0);check(axis>.99,"one hand cannot steer");
+    turn.held=0;axis=-.42f;move(0,0);check(axis==-.42f,"unheld wheel consumed thumbstick");
+    constexpr double pi=3.14159265358979323846;
+    for(double sign:{-1.,1.}){
+        turn={};turn.held=3;move(0,0);
+        move(sign*pi/2,0);move(sign*2*pi/3,0);
+        check(std::abs(axis+sign)<1e-5,"overtravel failed to hold full lock");
+        move(sign*(2*pi/3-.035),0);
+        check(std::abs(axis)<.99 && std::abs(axis)>.96,"steering stuck on first return from lock");
+        move(sign*pi/3,0);check(std::abs(std::abs(axis)-.5)<1e-5,"discontinuous return from lock");
+        move(0,0);check(std::abs(axis)<1e-5,"overtravel shifted physical neutral");
+        move(-sign*pi/4,0);check(std::abs(axis-sign*.5)<1e-5,"opposite turn retained overtravel");
+    }
+    auto angleMatches=[](float value,double expected){return std::abs(value-expected)<1e-5;};
+    check(angleMatches(gx_car::gripAngle(-pi+.04,0),pi) && angleMatches(gx_car::gripAngle(-.04,1),0),"lost 9/3 targets");
+    check(angleMatches(gx_car::gripAngle(5*pi/6+.06,0),5*pi/6) && angleMatches(gx_car::gripAngle(pi/6-.06,1),pi/6),
+          "lost 10/2 targets");
+    check(angleMatches(gx_car::gripAngle(pi/3,1),pi/3),"intentional intermediate grip changed");
+    check(angleMatches(gx_car::gripAngle(pi/6,0,true),5*pi/6) &&
+          angleMatches(gx_car::gripAngle(pi/6,0,false),pi/6),"estimated neutral left-hand grab crossed the shaft");
+    // Re-enter a measured car with its projected centre to the left of both
+    // controllers. Exercise the published game command, including pose occlusion.
+    xr.actions.questSystem=true;xr.actions.psvr2=false;
+    xr.reset_wheel(21);xr.measuredRim=true;xr.gripLatchEnabled=true;
+    auto drive=[&](double radians,double across,double up,float left,float right,unsigned poses=3){
+        const auto now=GetTickCount64();carReport={21,true,true,now};carDriverTick=xr.wheelTick=now;
+        xr.wheelTracked=poses;xr.carSteering=true;
+        for(unsigned h=0;h<2;++h){
+            const double x=h ? .18 : -.18;
+            auto& p=xr.touchWheel.point[h];
+            if(poses&(1u<<h)){
+                p={across+x*std::cos(radians),up+x*std::sin(radians)};
+                xr.wheelAngle[h]=std::atan2(p.y,p.x);xr.rimDistance[h]=.09;xr.wheelHandTick[h]=now;
+            }
+        }
+        GxInput in{};in.active_hands=3;in.grip[0]=left;in.grip[1]=right;xr.vehicle_grip(in);
+        return carCommand;
+    };
+    drive(0,.20,.02,0,0);
+    auto both=drive(0,.20,.02,1,1);
+    check(both.held==3 && angleMatches(both.clock[0],pi) && angleMatches(both.clock[1],0),
+          "measured Quest re-entry crossed left grasp or missed three o'clock");
+    drive(0,.20,.02,0,0);
+    auto shifted=drive(0,.11,.09,0,0);
+    check(std::abs(shifted.turn)<1e-5,"translating two Quest grips steered");
+    for(double a:{-.35,-.70,-.45,-.1,0.}){
+        auto c=drive(a,.11,.09,0,0);
+        check(std::abs(c.turn+a/(pi/2))<1e-5 && std::abs(gx_loco::wrap(c.clock[1]-a))<1e-5,
+              "physical Quest rim rotation diverged from direct steering or rendered clock");
+    }
+    auto lost=drive(0,.11,.09,0,0,1);
+    check(lost.held==3 && std::abs(lost.turn)<1e-5,"brief Quest optical loss dropped grip or turned");
+    auto recovered=drive(-.5,.11,.09,0,0);
+    check(recovered.held==3 && std::abs(recovered.turn)<1e-5,"Quest reacquisition jumped");
+    xr.wheelHandTick[1]=GetTickCount64()-200;
+    check(drive(-.5,.11,.09,0,0,1).held==1,"expired Quest position retained grip");
+    xr.reset_wheel(21);drive(0,.20,.09,0,0);
+    auto high=drive(0,.20,.09,1,1);
+    check(angleMatches(high.clock[0],5*pi/6) && angleMatches(high.clock[1],pi/6),"Quest lost ten/two grip on re-entry");
+    xr.reset_wheel(21);xr.gripLatchEnabled=false;
+    drive(0,.11,0,0,0);drive(0,.11,0,0,1);
+    auto single=drive(-pi/4,.11,0,0,1);
+    check(single.held==2 && std::abs(single.turn-.5)<1e-5,"one Quest hand using an offset centre failed to steer");
+    check(std::abs(drive(0,.11,0,0,1).turn)<1e-5,"one-handed Quest wheel failed to centre");
+    check(drive(0,.11,0,0,0,1).held==0,"optical grace overrode a physical hold-mode release");
+    // Feed opposing render and XR distances into the real acquisition and weapon router.
+    auto pickup=[&](float depth,double xrMiss,unsigned age,unsigned mask){
+        xr.reset_wheel(21);xr.carSteering=true;xr.gripLatchEnabled=false;xr.carChord=true;
+        GxInput in{};in.active_hands=3;
+        auto now=GetTickCount64();carReport={21,true,true,now};carDriverTick=xr.wheelTick=now;
+        xr.wheelTracked=3;xr.rimDistance[0]=xr.rimDistance[1]=xrMiss;
+        xr.touchWheel.point[0]={-.18,.12};xr.touchWheel.point[1]={.18,.12};
+        float points[]={-.18f,0,depth,.18f,0,depth};
+        float values[3]{};touchPalmVehicle=21;
+        check(carPalmCommand(21,values,true,90,mask,now-age,points,now)&4,"Quest rider never requested render contact");
+        xr.vehicle_grip(in);
+        in.grip[0]=in.grip[1]=1;xr.vehicle_grip(in);
+        return carCommand;
+    };
+    auto onRim=pickup(.012f,.309,0,3);
+    check(onRim.held==3 && angleMatches(onRim.clock[0],pi) && angleMatches(onRim.clock[1],0),
+          "visible palms on rim rejected using stale XR centre or captured wrong clock");
+    check(pickup(.30f,.018,0,3).held==0,"hand behind rim captured from controller estimate");
+    check(pickup(-.30f,.018,0,3).held==0,"hand beyond rim captured from controller estimate");
+    check(pickup(.01f,.018,110,3).held==0 && pickup(.01f,.018,0,1).held==1,
+          "expired draw or missing right palm authorized pickup");
+    xr.gripLatchEnabled=true;
+    xr.reset_wheel(0);xr.actions.questSystem=quest;xr.actions.psvr2=!quest;
+    std::puts("PASS Quest neutral re-entry, side and upper grips, translated hands, return to center and tracking dropout");
+    float wheelValues[3]{};
+    carReport.vehicle=21;
+    gx_car::Command request{21,2,1000,.25f,{3.14f,0.f}};
+    check(!publishCarCommand(request) && !readCarCommand(22,wheelValues,true,1001),"wrong car claimed direct steering");
+    check(readCarCommand(21,wheelValues,true,1002)==2 && wheelValues[0]==.25f && wheelValues[2]==0.f,
+          "game driver cannot read right-hand wheel state");
+    request.tick=1003;
+    check(publishCarCommand(request),"fallback thumbstick and direct driver both active");
+    check(readCarCommand(21,wheelValues,true,1124)==0 && !publishCarCommand(request),"stale driver retained steering");
+    publishCarCommand({});
+    check(!readCarCommand(21,wheelValues,true,1125),"released hand still drove car");
+    turn={};turn.held=2;
+    angles[1]=0;turn.steer(21,2,angles,axis,180);
+    angles[1]=-pi/2;turn.steer(21,2,angles,axis,180);
+    check(std::abs(axis-.5f)<1e-5,"per-model wheel travel ignored");
+    readCarCommand(21,wheelValues,false,1126,180);
+    readCarCommand(22,wheelValues,false,1127,50);
+    check(carReport.travelDegrees==180,"other vehicle changed effective wheel travel");
+    gx_car::Controls leftRadio;
+    double distances[]={.08,.12};float grips[]={1,0};
+    leftRadio.update(grips,trigger,3,distances,true,100);
+    grips[0]=0;leftRadio.update(grips,trigger,3,distances,true,120);
+    distances[0]=.50;grips[0]=1;leftRadio.update(grips,trigger,3,distances,true,160);
+    check(!leftRadio.held && grips[0]==1,"far left radio reach trapped by toggle");
+    xr.carControls.held=2;
+    gx_bike::BassFrame bass{{{.25f,62},{.65f,130}}};
+    auto sound=bass.forGrips(xr.carControls.held);
+    check(sound.side[0].amplitude==0 && sound.side[1].hz==130,"released car hand received engine audio");
+    xr.carControls.held=0;sound=bass.forGrips(xr.carControls.held);
+    check(sound.side[0].amplitude==0 && sound.side[1].amplitude==0,"wheel release did not silence engine");
+    std::puts("PASS both full-lock reversals and neutral return, model-specific travel, clock targets and direct steering handoff");
+    std::puts("PASS car draw/holster chord, fresh R2 fire, stale input, exit neutral and rider guard bits");
+    std::puts("PASS car wheel capture, native grab/aim handoff, hold and toggle, missed grips and tracking loss");
+    std::puts("PASS bike and car weapon toggle and hold, fresh trigger, left stick throttle, re-grip and dismount");
+}

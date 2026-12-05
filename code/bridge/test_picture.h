@@ -1,12 +1,53 @@
 #pragma once
 #include "../shared/test_picture.h"
+#include <fstream>
 
 namespace native_xr {
 inline gx_picture::Timer pictureTimer;
+// Game-thread bone observations are collected only during the final second
+// of a requested photo. Their distance is to the estimated 18 cm input ring.
+struct CarPictureSample {
+    int car=0,driveBy=0;
+    float left=0,right=0;
+    uint64_t tick=0;
+};
+inline std::mutex carPictureMutex;
+inline CarPictureSample carPictureSample;
+inline struct PictureContext { char text[384]{}; uint64_t tick=0; } pictureContext;
 class TestPicture {
     uint64_t frame_=0,generation_=0;
     std::wstring label_,leftPath_;
     bool writing_=false,leftSaved_=false;
+    std::string poseReceipt_;
+    static std::string poseReceipt(const Session& x){
+        std::ostringstream receipt;
+        const auto now=GetTickCount64();
+        {
+            std::lock_guard<std::mutex> lock(carPictureMutex);
+            if(pictureContext.tick && now-pictureContext.tick<=160)
+                receipt<<" "<<pictureContext.text<<" context_age_ms="<<(now-pictureContext.tick);
+            else receipt<<" context=unavailable";
+        }
+        const int support=x.lastSupportHand;
+        receipt<<" confirmed_support_hand="<<(support>=0 && now-x.supportSeen<=70
+            ? (support==0 ? "left" : "right") : "unconfirmed");
+        if(x.carIdentity){
+            receipt<<" car="<<x.carIdentity<<" wheel_held="<<x.carControls.held
+                   <<" grip_degrees_L_R="<<x.gripClock[0]*57.2957795<<","<<x.gripClock[1]*57.2957795
+                   <<" native_aim_press="<<x.carControls.aiming()<<" steering="<<x.carControls.steering;
+            {
+                std::lock_guard<std::mutex> lock(carMutex);
+                receipt<<" wheel_travel_deg="<<carReport.travelDegrees
+                       <<" direct_steer="<<(directCar==x.carIdentity && GetTickCount64()-directCarTick<=120);
+            }
+            std::lock_guard<std::mutex> lock(carPictureMutex);
+            auto age=GetTickCount64()-carPictureSample.tick;
+            if(carPictureSample.car==x.carIdentity && age<=160)
+                receipt<<" gta_driveby="<<carPictureSample.driveBy<<" palm_to_estimated_rim_m="
+                       <<carPictureSample.left<<","<<carPictureSample.right<<" sample_ms_ago="<<age;
+        }else receipt<<" bike_model="<<std::hex<<x.viewModel<<std::dec<<" held="<<x.barHeld;
+        return receipt.str();
+    }
     void finish(bool saved) noexcept {
         if(!saved && leftSaved_)DeleteFileW(leftPath_.c_str());
         writing_=leftSaved_=false;
@@ -26,6 +67,7 @@ public:
             if(eye==0){
                 if(!pictureTimer.claim(GetTickCount64()))return;
                 writing_=true;frame_=x.frame;generation_=x.generation;
+                poseReceipt_=poseReceipt(x);
                 label_=L"/test-picture-"+std::to_wstring(generation_)+L"-"+std::to_wstring(frame_);
                 leftPath_=x.chainDataDir+label_+L"-L.bmp";
             }else if(!writing_)return;
@@ -33,9 +75,13 @@ public:
             if(eye==0){leftSaved_=true;return;}
             finish(true);
             std::ostringstream receipt;
-            receipt<<"TEST_PICTURE saved frame="<<frame_<<" generation="<<generation_
-                   <<" bike_model="<<std::hex<<x.viewModel<<std::dec<<" held="<<x.barHeld;
-            x.log(receipt.str());
+            receipt<<"TEST_PICTURE saved frame="<<frame_<<" generation="<<generation_<<poseReceipt_;
+            const auto record=receipt.str();
+            x.log(record);
+            std::ofstream metadata((x.chainDataDir+label_+L".txt").c_str());
+            metadata<<record<<"\n";
+            metadata.close();
+            if(!metadata)x.log("TEST_PICTURE metadata file write failed");
         }catch(const std::exception& error){
             if(writing_)finish(false);
             try{x.log(std::string("TEST_PICTURE failed ")+error.what());}catch(...){}

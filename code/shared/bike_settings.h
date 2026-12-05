@@ -10,6 +10,8 @@ inline constexpr Setting sensitivity{L"SensitivityPercent",50,200,100,10};
 inline constexpr Setting viewHeight{L"ViewHeightCm",-20,20,-6,1};
 inline constexpr Setting viewForward{L"ViewForwardCm",-20,20,8,1};
 inline constexpr Setting riderPose{L"BikeRiderPose1",0,1,1,1};
+inline constexpr Setting bikeWeaponChord{L"BikeWeaponChord",0,1,1,1};
+inline constexpr Setting carWeaponChord{L"CarWeaponChord",0,1,1,1};
 inline constexpr Setting alignView{L"AlignViewOnGrip",0,1,1,1};
 }
 

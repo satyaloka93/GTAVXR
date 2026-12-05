@@ -5,6 +5,7 @@
 #include <mutex>
 #include <thread>
 namespace gx_bike {
+float hapticGain(bool driving=true);
 struct AudioReading { BassFrame frame{}; uint64_t tick=0; HRESULT status=S_FALSE; };
 class BikeAudio {
 public:

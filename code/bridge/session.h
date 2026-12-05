@@ -51,13 +51,16 @@
 #include "../vr/platform/windows/hands/model_calibration_win.h"
 #include "bike_view.h"
 #include "bike_audio.h"
+#include "car_wheel.h"
 #include "bike_bars.h" // PSVR2 build: handlebar steering
 #include "haptic_owner_gate.h"
+#include "weapon_support_105.h"
 #include "wanted_ui_policy.h"
 #include "menu_panel_policy.h"
 #include "ui_element_policy.h"
 #include "ui_visibility.h"
 #include "pause_anchor.h"
+#include "../vr/core/hands/shoulder_zone.h"
 #include "scope_panel_policy.h"
 
 #include "perf147_bridge.h"
@@ -87,6 +90,33 @@ inline std::atomic<bool> seatLeaning{false};
 // PSVR2 build: crouch view. The PSVR2 crouch script (ScriptHookVDotNet) reports GTA's own stealth / low-cover state every
 // game tick through GtavxrPsvr2SetCrouch1, and the view drops smoothly while it is set (never while seated). A report older
 // than 0.5 s (script stopped or not loaded) counts as standing, so the view can never stay down on its own.
+inline std::atomic<bool> stealthOnFoot{false};
+inline std::atomic<uint64_t> stealthRequest{0}, nativeDuckBlockedUntil{0};
+// Timestamp and flags share one publication between the XR and game threads.
+inline std::atomic<uint64_t> footSprintSample{0};
+inline std::atomic<uint64_t> footJumpRequest{0};
+inline bool defaultFootPrimary(){
+    wchar_t path[MAX_PATH];
+    const auto len=GetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",path,MAX_PATH);
+    return !len || len>=MAX_PATH || (GetPrivateProfileIntW(L"VR",L"button_map_foot165",0,path)&15)==0;
+}
+constexpr int footSprintForward=4, footPrimaryPressed=8;
+inline int readFootSprint(uint64_t now){
+    const auto sample=footSprintSample.load();
+    const auto tick=sample>>4;
+    return sample && now>=tick && now-tick<=120 ? int(sample&15) : 0;
+}
+// Bit 5 opts the companion into the control mask. Older scripts expect only 0 or 1.
+inline int takeStealthControls(int state,uint64_t now){
+    const auto request=stealthRequest.exchange(0);
+    const auto jump=footJumpRequest.exchange(0);
+    if(!(state&16))return 0;
+    const auto until=nativeDuckBlockedUntil.load();
+    const int blockDuck=(state&32) && until && now<=until ? 2 : 0;
+    const int sprint=(state&64) ? readFootSprint(now) : 0;
+    const int jumpBit=(state&128) && jump && now>=jump && now-jump<=120 ? 16 : 0;
+    return jumpBit | sprint | blockDuck | (request && now>=request && now-request<=150 ? 1 : 0);
+}
 inline std::atomic<int> crouchState{0};
 inline std::atomic<int> scriptVehicle{0}; // from the same script report: 1 = on a bike (motorcycle or bicycle), 2 = its driver
 inline std::atomic<unsigned long long> crouchReportMs{0};
@@ -102,6 +132,7 @@ inline void crouch_update(int64_t ns,bool seated){
     crouchDrop+=(target-crouchDrop)*(dt>0&&dt<.1?1-std::exp(-dt/.08):1); // ~0.25 s to settle
 }
 // The script writes on the game tick and the bridge reads on the XR thread.
+inline std::atomic<int> bikeAimVehicle{0};
 inline std::atomic<int> requestBikeFace{0},refitBike{0},fitGripVehicle{0};
 inline std::atomic<int> requestBikeContact{0};
 inline std::atomic<uint64_t> bikeContactAfter{0};
@@ -126,6 +157,147 @@ inline bool usesTrackedPalm(int vehicle,uint64_t now){
     return vehicle && approachReaderVehicle.load()==vehicle && approachReadTick.load()+110>=now;
 }
 inline std::atomic<uint64_t> engineRunningTick{0};
+struct CarReport {
+    int vehicle=0;
+    bool engine=false,measured=false;
+    uint64_t tick=0;
+    float geometry[6]{};
+    float travelDegrees=90;
+    gx_car::PalmSample palms;
+};
+inline std::mutex carMutex;
+inline CarReport carReport;
+inline std::atomic<int> touchPalmVehicle{0};
+inline gx_car::Command carCommand;
+inline int directCar=0;
+inline uint64_t directCarTick=0;
+inline bool publishCarCommand(const gx_car::Command& command){
+    std::lock_guard<std::mutex> lock(carMutex);
+    carCommand=command;
+    return command.vehicle && directCar==command.vehicle && command.tick>=directCarTick && command.tick-directCarTick<=120;
+}
+inline unsigned readCarCommandLocked(int car,float* values,bool direct,uint64_t now,float travelDegrees){
+    if(car && carReport.vehicle==car && travelDegrees>=6 && travelDegrees<=1080)
+        carReport.travelDegrees=travelDegrees;
+    const unsigned held=carReport.vehicle==car ? carCommand.read(car,now,values) : 0;
+    if(direct && held){directCar=car;directCarTick=now;}
+    else if(directCar==car){directCar=0;directCarTick=0;}
+    return held;
+}
+inline unsigned readCarCommand(int car,float* values,bool direct,uint64_t now,float travelDegrees=0){
+    std::lock_guard<std::mutex> lock(carMutex);
+    return readCarCommandLocked(car,values,direct,now,travelDegrees);
+}
+inline int carPalmCommand(int car,float* values,bool direct,float travel,int mask,uint64_t tick,const float* points,uint64_t now){
+    std::lock_guard<std::mutex> lock(carMutex);
+    const unsigned held=readCarCommandLocked(car,values,direct,now,travel);
+    if(!car || carReport.vehicle!=car || touchPalmVehicle.load()!=car)return int(held);
+    auto& s=carReport.palms;
+    s.observing=mask>=0 && mask<=3 && points;
+    s.mask=s.observing ? unsigned(mask) : 0;
+    s.tick=tick;
+    if(s.mask)std::copy_n(points,6,s.plane);
+    return int(held)|4;
+}
+inline std::atomic<uint64_t> carDriverTick{0},fireSample{0};
+// Script publishes confirmed GTA shots; only the OpenXR input thread touches the controllers.
+inline std::atomic<uint64_t> armedFeedback{0}, pendingShot{0};
+inline void weaponFeedback(unsigned family,unsigned mask,bool driver,uint64_t now){
+    if(family==0 || family>3){armedFeedback=0;pendingShot=0;return;}
+    const uint64_t context=(now<<8)|(driver ? 16u : 0u)|family;
+    armedFeedback=context;
+    if(mask==1 || mask==2)pendingShot=context|(mask<<2);
+}
+// The OpenXR thread publishes one world-space right aim ray for the equipped driver.
+struct DrivebyTarget {
+    std::mutex mutex;
+    int vehicle=0;
+    uint64_t tick=0, fireClaim=0;
+    bool consumingTrigger=false;
+    float stickY=0;
+    uint64_t stickTick=0;
+    // GTA reads left Y itself for armed driver throttle. Publish a copy for
+    // the rider's pedal controls without consuming the host's input.
+    void publishStick(int id,float value,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        if(!id || id!=vehicle || !std::isfinite(value)){stickTick=0;return;}
+        stickTick=now;stickY=std::clamp(value,-1.f,1.f);
+    }
+    float readStick(int id,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        if(!id || id!=vehicle || !stickTick || now<stickTick || now-stickTick>100)return 2.f;
+        return stickY;
+    }
+    std::array<float,6> ray{};
+    void select(int id){
+        std::lock_guard<std::mutex> lock(mutex);
+        vehicle=id;
+        tick=fireClaim=stickTick=0;
+        consumingTrigger=false;
+    }
+    void publish(int id,const double* world,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        if(!id || vehicle!=id)return;
+        tick=0;
+        if(!world)return;
+        const double length=std::hypot(world[8],world[9],world[10]);
+        if(!std::isfinite(length) || length<.001)return;
+        for(int axis=0;axis<3;++axis){
+            // OpenXR aim points along local -Z, including after the world transform.
+            ray[axis]=float(world[12+axis]);
+            ray[3+axis]=float(world[12+axis]-100.0*world[8+axis]/length);
+            if(!std::isfinite(ray[axis]) || !std::isfinite(ray[3+axis]))return;
+        }
+        tick=now;
+    }
+    // The game script claims R2 only for a drawn handheld firearm. Acknowledge
+    // after a bridge input read actually withheld it from the stock driving path.
+    int claimFire(int id,float* output,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        if(!id || vehicle!=id || !output)return 0;
+        fireClaim=now;
+        if(!consumingTrigger || !tick || now<tick || now-tick>100)return 0;
+        std::copy(ray.begin(),ray.end(),output);
+        return 1;
+    }
+    bool consumeTrigger(int id,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        consumingTrigger=id && id==vehicle && fireClaim && now>=fireClaim && now-fireClaim<=120;
+        return consumingTrigger;
+    }
+    bool read(int id,float* output,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        if(!output || id!=vehicle || !tick || now<tick || now-tick>100)return false;
+        std::copy(ray.begin(),ray.end(),output);
+        return true;
+    }
+};
+inline DrivebyTarget drivebyTarget;
+inline unsigned fireInput(uint64_t now){
+    const auto sample=fireSample.load();
+    const auto tick=sample>>8;
+    return now>=tick && now-tick<=120 ? unsigned(sample&127) : 0;
+}
+inline std::atomic<int> measuredWheelVehicle{0};
+struct DrivingMotor {
+    int vehicle=0;
+    uint64_t tick=0,lastRadio=0;
+    bool radio=false;
+    float rpm=0,throttle=0;
+};
+inline std::mutex motorMutex;
+inline DrivingMotor motor;
+inline DrivingMotor current_motor(){
+    std::lock_guard<std::mutex> lock(motorMutex);
+    return motor;
+}
+inline CarReport current_car(uint64_t now){
+    if(!carDriverTick.load())return {};
+    std::lock_guard<std::mutex> lock(carMutex);
+    auto report=carReport;
+    if(now>report.tick+150){report.engine=false;report.measured=false;}
+    return report;
+}
 inline gx_bike::Report current_bike_report(){
     std::lock_guard<std::mutex> lock(bikeReportMutex);
     return bikeReport;
@@ -166,12 +338,14 @@ inline void compose(const GxFrame&f,const double* camera,double near_z,double fa
     out.center_fov_degrees=v.source_frustum.vertical_degrees;
     out.center_aspect=v.source_frustum.aspect;out.center_near=v.source_frustum.near_z;out.center_far=v.source_frustum.far_z;
 }
-inline void hand_world(const GxFrame&f,const double*camera,GxHandTargets&out,const GxPose* visual=nullptr){
-    // A fully latched pair has no tracked arms to map into GTA world space.
-    if (!(out.valid_mask&3)) return;
+inline eye036::Matrix hand_mapping(const GxFrame&f,const double*camera){
     double seatCamera[16];std::copy_n(camera,16,seatCamera);const auto viewReference=adjust_camera(f,seatCamera);camera=seatCamera;
     eye036::Matrix base{};std::copy_n(camera,16,base.begin());reference084::rigid(base);
-    const auto mapping=eye036::mul(eye036::inverse(reference084::xr_reference(pose(viewReference))),reference084::level(base,{0,0,1}));
+    return eye036::mul(eye036::inverse(reference084::xr_reference(pose(viewReference))),reference084::level(base,{0,0,1}));
+}
+inline void hand_world(const GxFrame&f,const double*camera,GxHandTargets&out,const GxPose* visual=nullptr){
+    if (!(out.valid_mask&3)) return;
+    const auto mapping=hand_mapping(f,camera);
     for(unsigned h=0;h<2;++h)if(out.valid_mask&(1u<<h)){
         const auto world=eye036::mul(pose075::pose(pose(visual ? visual[h] : out.local[h])),mapping);
         std::copy(world.begin(),world.end(),out.world[h]);
@@ -190,6 +364,50 @@ struct Session {
     GxRumble nativeRumble{};uint64_t rumbleTick=0;
     gx_bike::BikeAudio bikeAudio;
     bool bikeHapticActive=false;
+    uint64_t muteShotMotorsUntil=0, nextWeaponGain=0;
+    unsigned previousWeaponTriggers=0, loggedShots=0;
+    float weaponGain=1.f;
+    const gx_support105::Snapshot* supportPublication=gx_support105::locate();
+    int lastSupportHand=-1;
+    uint64_t supportSeen=0;
+
+    bool update_weapon_haptics(const GxInput& out,bool sense,bool driving,uint64_t now){
+        const auto shot=pendingShot.exchange(0);
+        const auto armed=armedFeedback.load();
+        const bool eligible=sense && !panel && !overlayState.visible && !cheekyMenuOpen &&
+            armed && now<=(armed>>8)+160 && bool(armed&16)==driving;
+        if(!eligible){previousWeaponTriggers=0;muteShotMotorsUntil=0;lastSupportHand=-1;return false;}
+        const int support=driving ? -1 : gx_support105::sample(supportPublication,out,actions.triggerActive,actions.gripActive);
+        bool acquired=support>=0 && support!=lastSupportHand;
+        if(support>=0){lastSupportHand=support;supportSeen=now;}
+        else if(driving || now-supportSeen>70)lastSupportHand=-1;
+        if((shot || acquired) && now>=nextWeaponGain){weaponGain=gx_bike::hapticGain(false);nextWeaponGain=now+1000;}
+        unsigned triggers=0;
+        for(unsigned h=0;h<2;++h){
+            if((actions.triggerActive&(1u<<h)) && out.trigger[h]>=.3f)triggers|=1u<<h;
+        }
+        // The game's unlabelled pad motors may arrive a tick before the confirmed shot.
+        if(triggers & ~previousWeaponTriggers)muteShotMotorsUntil=now+50;
+        previousWeaponTriggers=triggers;
+        if(shot && now<=(shot>>8)+100 && (shot&19)==(armed&19)){
+            muteShotMotorsUntil=now+125;
+            // A pistol wrap puts both wrists next to the primary grip. Ownership
+            // is more reliable than the script's nearest-wrist tie break.
+            unsigned hand=support>=0 ? 1u-unsigned(support) : ((shot&8) ? 1u : 0u);
+            bool applied=actions.weapon_pulse(hand,shot&3,weaponGain,now);
+            if(applied && support>=0)actions.weapon_pulse(unsigned(support),shot&3,weaponGain,now,true);
+            if(applied && loggedShots<12){
+                ++loggedShots;
+                log(std::string("WEAPON haptic hand=")+(hand ? "right" : "left")+
+                    " family="+std::to_string(shot&3)+" driving="+std::to_string(driving)+
+                    " strength_percent="+std::to_string(std::lround(weaponGain*150.f))+" support_hand="+std::to_string(support));
+            }
+        }else if(acquired){
+            // A short tactile click confirms that the host accepted the support grip.
+            actions.weapon_pulse(unsigned(support),1,weaponGain*.48f,now,true);
+        }
+        return now<muteShotMotorsUntil;
+    }
     uint64_t bikeHapticCheck=0,bikeContinuousStart=0,bikePulseStart=0;
     gx_haptic::ImmediateOwnerGate spatialOwnerGate; // bridge-private, never crosses ABI
     XrSpace head_space{};bool panel=false;uint64_t menu_frames=0;
@@ -232,8 +450,42 @@ struct Session {
     // %LOCALAPPDATA%\GTAVXR-PSVR2\gtavxr_seat_stabilizer.txt: "<hz> <lateral m> <vertical m>" (default 1.0 0.04 0.06), "0" = off.
     gx_seat::SettingsWatch seatSettingsWatch;
     int crouchLogged=0;
+    gx_psvr2::StealthFlick stealthFlick;
+    bool sprintForward=false, jumpReady=false;
+    bool lastStealthL3=false;
     // PSVR2 build: vehicle grip toggle (grip_latch.h). %LOCALAPPDATA%\GTAVXR-PSVR2\gtavxr_grip_latch.txt "0" = off.
     gx_grip::Latch gripLatch;
+    gx_grip::BikeRightGrip rightBikeGrip;
+    gx_grip::WeaponAim bikeWeapon;
+    int shoulderVehicle=0;
+    bool shoulderGrip=false,shoulderPressed=false,hostRightGrip=false;
+    bool bikeChord=true,carChord=true;
+    gx_car::Controls carControls;
+    gx_car::Rim rim;
+    gx_car::TouchWheel touchWheel;
+    unsigned refineTouchHands=0;
+    uint64_t wheelHandTick[2]{},wheelReleased[2]{};
+    int carIdentity=0;
+    unsigned exitTriggers=0,fireTriggers=0;
+    bool exitGrip=false;
+    void requireCarRelease(){exitTriggers=3;exitGrip=true;}
+    void filterCarRelease(GxInput& in,unsigned triggers,unsigned grips){
+        for(unsigned h=0;h<2;++h)if(exitTriggers&(1u<<h)){
+            if((triggers&(1u<<h)) && in.trigger[h]<.20f)exitTriggers&=~(1u<<h);
+            in.trigger[h]=0;
+        }
+        if(exitGrip){
+            if((grips&2) && in.grip[1]<.45f)exitGrip=false;
+            in.grip[1]=0;
+        }
+    }
+    bool measuredRim=false,carSteering=true;
+    double rimDistance[2]{},wheelAngle[2]{};
+    double gripClock[2]{};
+    bool sideGrip[2]{};
+    uint64_t nextHapticGain=0;float drivingGain=1;
+    unsigned wheelTracked=0;
+    uint64_t wheelTick=0,carEntered=0,carSettingsCheck=0;
     gx_bars::Bars bikeBars;
     gx_bike::Grips bikeGrips;
     bool gripLatchEnabled=true, bikeBarsEnabled=true, bikeAlignView=true, bikeBodyFit=false;
@@ -274,7 +526,31 @@ struct Session {
         log(msg.str());
     }
 
+    void reset_wheel(int car){
+        publishCarCommand({});
+        if(carIdentity && carIdentity!=car)requireCarRelease();
+        carControls={};carIdentity=car;measuredWheelVehicle=0;carEntered=GetTickCount64();measuredRim=false;wheelTracked=0;wheelTick=0;
+        touchPalmVehicle=0;wheelReleased[0]=wheelReleased[1]=0;
+        touchWheel={};refineTouchHands=0;wheelHandTick[0]=wheelHandTick[1]=0;
+        rim={};rim.center=gx_bike::point(-bikeReach.x,-bikeReach.z,bikeReach.y);
+    }
+    bool driveStickEnabled=true;
+    uint64_t driveStickSettingCheck=0;
+    int drivebyOwner=0;
+    void select_driveby(int vehicle){
+        if(drivebyOwner!=vehicle){
+            drivebyOwner=vehicle;
+            drivebyTarget.select(vehicle);
+        }
+    }
     void clear_vehicle_grip() {
+        if(shoulderGrip)requireCarRelease();
+        shoulderVehicle=0;shoulderGrip=shoulderPressed=hostRightGrip=false;
+        select_driveby(0);
+        reset_wheel(0);
+        if(gripVehicle && (bikeWeapon.equipped || bikeWeapon.guarding()))requireCarRelease();
+        bikeWeapon={};
+        bikeAimVehicle=0;
         requestBikeFace=0;
         measuringVehicle=0; previousFaceTick=0; forcedFit=false;
         set_bar_held(0,GetTickCount64());
@@ -444,16 +720,228 @@ struct Session {
         in.grip[0]=in.grip[1]=0; set_bar_held(0,now); bikeBars={};
         return true;
     }
-    void vehicle_grip(GxInput& in) {
+    void locate_car_wheel(const GxFrame& f,const double* camera,GxHandTargets& out){
+        const auto now=GetTickCount64();
+        const auto report=current_car(now);
+        if(carIdentity!=report.vehicle){reset_wheel(report.vehicle);gripLatch.release();}
+        wheelTracked=0;
+        if(carIdentity && now>=carSettingsCheck){
+            char ini[MAX_PATH];const DWORD len=GetEnvironmentVariableA("GTAVXR_VR_SETTINGS",ini,MAX_PATH);
+            if(len && len<MAX_PATH)
+                carSteering=GetPrivateProfileIntA("VR","tracked_steering",1,ini)!=0 &&
+                    GetPrivateProfileIntA("VR","body_view167_car_driver",0,ini)!=2;
+            carSettingsCheck=now+2000;
+        }
+        touchPalmVehicle=carSteering && actions.questTouch() ? carIdentity : 0;
+        if(!carIdentity || now>report.tick+150 || !carSteering || !panelPlacements.vehicleValid)return;
+        const auto seat=panelPlacements.vehicle;
+        const bool touch=actions.questTouch();
+        if(!measuredRim && report.measured && now-carEntered>=500){
+            const auto map=hand_mapping(f,camera);
+            double pos[3]{},axis[3]{};
+            for(unsigned i=0;i<3;++i)for(unsigned j=0;j<3;++j){
+                pos[i]+=(report.geometry[j]-map[12+j])*map[4*i+j];
+                axis[i]+=report.geometry[3+j]*map[4*i+j];
+            }
+            const auto center=gx_panel::relative(seat,gx_bike::point(pos[0],pos[1],pos[2]));
+            const auto tip=gx_panel::relative(seat,gx_bike::point(pos[0]+axis[0],pos[1]+axis[1],pos[2]+axis[2]));
+            if(center.z<-.08 && center.z>-.95 && std::abs(center.x)<.50 && center.y<.12 && center.y>-.85){
+                rim.center=center;rim.normal=gx_bike::point(tip.x-center.x,tip.y-center.y,tip.z-center.z);
+                // The improved rim applies to new reaches. Existing grips keep their contact.
+                carControls.wheel.suspendSamples();
+                refineTouchHands=touch ? carControls.held : 0;measuredRim=true;measuredWheelVehicle=carIdentity;
+            }
+        }
+        wheelTracked=out.valid_mask&3;wheelTick=now;
+        for(unsigned h=0;h<2;++h)if(wheelTracked&(1u<<h)){
+            auto local=gx_panel::relative(seat,hudGrip[h]);
+            rimDistance[h]=rim.measure(local,wheelAngle[h],touch ? &touchWheel.point[h] : nullptr);
+            wheelHandTick[h]=now;
+            if(refineTouchHands&(1u<<h)){
+                refineTouchHands&=~(1u<<h);
+                if(carControls.held&(1u<<h)){
+                    if(!report.palms.observing && std::abs(carControls.steering)<.05)gripClock[h]=touchWheel.capture(h,wheelAngle[h],true);
+                    else touchWheel.anchor(h,gripClock[h]);
+                }
+            }
+            sideGrip[h]=rim.sidePocket(local,h);
+        }
+        out.valid_mask&=~carControls.held; // GTA animates that hand on its own wheel.
+    }
+    void vehicle_grip(GxInput& in,unsigned triggers=3,unsigned grips=3) {
         const uint64_t now=GetTickCount64();
         const bool seated=seatSeated.load() && running && anchored && state==XR_SESSION_STATE_FOCUSED && !cheekyMenuOpen && !panel;
-        const bool driver=seated && script_vehicle()==3 && bikeBarsEnabled;
-        const int vehicle=driver && now-markerTick<=150 ? markerVehicle : 0;
+        const auto car=current_car(now);
+        if(car.vehicle!=carIdentity){
+            reset_wheel(car.vehicle);
+            gripLatch.release();
+        }
+        const bool live=running && anchored && state==XR_SESSION_STATE_FOCUSED && !panel && !cheekyMenuOpen;
+        if(car.vehicle && !live && carSteering)requireCarRelease();
+        const bool bikeDriver=seated && script_vehicle()==3 && bikeBarsEnabled && !car.vehicle;
+        const int currentBike=bikeDriver && now-markerTick<=150 ? markerVehicle : 0;
+        if(currentBike!=gripVehicle){
+            if(gripVehicle && (bikeWeapon.equipped || bikeWeapon.guarding()))requireCarRelease();
+            bikeWeapon={};
+        }
+        const bool wheelInput=!overlayState.visible || (shoulderGrip && overlayState.version==2);
+        const int driver=seated && wheelInput && !exitGrip ?
+            (car.vehicle && carSteering && now<=car.tick+150 ? car.vehicle : currentBike) : 0;
+        const bool tracked=(in.active_hands & grips & hudHandMask & 2) && in.head_valid &&
+            frame-hudHandFrame<=2 && now-last_pose_tick<=250;
+        const bool atEar=driver && tracked && gx_holster::nearShoulder(in.head,hudGrip[1],1);
+        double pickup[2]={rimDistance[0],rimDistance[1]};
+        double limit[2]={sideGrip[0] ? .19 : .14,sideGrip[1] ? .19 : .14};
+        const bool renderPickup=car.vehicle && actions.questTouch() && car.palms.observing;
+        if(renderPickup)for(unsigned h=0;h<2;++h){
+            if(carControls.held&(1u<<h))continue; // pinned palms cannot measure release or a new reach
+            if(car.palms.fresh(h,now,wheelReleased[h])){
+                pickup[h]=car.palms.distance(h);limit[h]=.07;
+            }else if(h!=1 || !carControls.aiming())pickup[h]=std::numeric_limits<double>::infinity();
+        }
+        const bool changed=driver!=shoulderVehicle;
+        if(shoulderGrip && (changed || !tracked)){shoulderGrip=false;requireCarRelease();}
+        filterCarRelease(in,live ? triggers&in.active_hands : 0,live ? grips&in.active_hands : 0);
+        const float raw=in.grip[1],trigger=in.trigger[1];
+        shoulderVehicle=driver;
+        // Only a new squeeze at the right ear belongs to the native wheel.
+        // A grab begun at the rim remains a steering grab as the hand moves.
+        const bool high=raw>=.45f || (shoulderPressed && raw>=.25f);
+        const bool start=atEar && high && !shoulderPressed && !changed &&
+            (car.vehicle ? pickup[1]>limit[1] :
+             !gx_bike::canGrab(hudGrip[1],bikeVisualGrip[1],
+                 useGripCenter ? gx_panel::compose(barTargets[1],gripCenter) : barTargets[1],
+                 useGripCenter ? gx_panel::compose(barTargets[0],gripCenter) : barTargets[0]));
+        if(start){
+            shoulderGrip=true;
+            if(car.vehicle)carControls.latch.releaseHand(1);else gripLatch.releaseHand(1);
+        }
+        const bool selecting=shoulderGrip;
+        const bool prime=atEar && !high && raw<.25f;
+        shoulderPressed=high || !tracked;
+        if(selecting){in.grip[1]=0;in.trigger[1]=0;}
+        route_driving_grips(in,triggers,grips,seated,car,bikeDriver,currentBike,now,pickup,limit);
+        if(selecting){
+            // A toggled drive-by supplies a continuous virtual R1. GTA needs a
+            // low sample before the shoulder press and on the selection release.
+            in.grip[1]=start && hostRightGrip ? 0.f : raw;
+            in.trigger[1]=0;
+            if(raw<.25f){shoulderGrip=false;if(trigger>=.20f)exitTriggers|=2;}
+        }else if(prime)in.grip[1]=0;
+        hostRightGrip=in.grip[1]>=.7f || (hostRightGrip && in.grip[1]>=.25f);
+    }
+    void route_driving_grips(GxInput& in,unsigned triggers,unsigned grips,bool seated,const CarReport& car,
+                             bool bikeDriver,int currentBike,uint64_t now,const double* pickup,const double* limit){
+        if(car.vehicle){
+            if(gripVehicle){set_bar_held(0,now);gripVehicle=0;bikeBars={};gripLatch.release();}
+            bikeAimVehicle=0;
+            if(!carSteering || panel || cheekyMenuOpen){carControls={};publishCarCommand({});return;}
+            if(!seated || now>car.tick+150 || !wheelTick || now-wheelTick>150){
+                publishCarCommand({});
+                carControls.wheel.reset();carControls.steering=0;
+                carControls.update(in.grip,in.trigger[1],0,rimDistance,gripLatchEnabled,now,sideGrip,carChord);
+                return;
+            }
+            unsigned before=carControls.held;
+            const bool pressLeft=actions.questTouch() && !carControls.pressed[0] && in.grip[0]>=.65f;
+            bool pressRight=!carControls.pressed[1] && in.grip[1]>=.65f;
+            const bool wasEquipped=carControls.aiming();
+            const float rawTrigger=in.trigger[1],rawGrip=in.grip[1];
+            unsigned tracked=in.active_hands & wheelTracked & grips;
+            if(!(triggers&2))tracked&=~2u;
+            const bool touch=actions.questTouch();
+            unsigned contact=tracked;
+            if(touch)for(unsigned h=0;h<2;++h){
+                // A short optical dropout can keep an existing latch. Buttons must
+                // still be live and only genuinely tracked poses can move the wheel.
+                unsigned bit=1u<<h;
+                if((before & in.active_hands & grips & bit) && (h==0 || (triggers&2)) &&
+                   wheelHandTick[h] && now-wheelHandTick[h]<=120)contact|=bit;
+            }
+            carControls.update(in.grip,in.trigger[1],contact,pickup,gripLatchEnabled,now,sideGrip,carChord,limit);
+            for(unsigned h=0;h<2;++h)if((before & ~carControls.held)&(1u<<h))wheelReleased[h]=now;
+            if(wasEquipped!=carControls.aiming()){
+                std::ostringstream msg;
+                msg<<"CAR weapon vehicle="<<carIdentity<<" equipped="<<carControls.aiming()
+                   <<" rim_m="<<rimDistance[1]<<" raw_R1="<<rawGrip<<" raw_R2="<<rawTrigger
+                   <<" delivered_R2="<<in.trigger[1];
+                log(msg.str());
+            }
+            if(pressLeft || (pressRight && touch)){
+                std::ostringstream msg;
+                msg<<"CAR Quest pickup vehicle="<<carIdentity<<" pressed="<<(unsigned(pressLeft)|unsigned(pressRight)<<1)
+                   <<" render="<<car.palms.observing<<" mask="<<car.palms.mask
+                   <<" left_right_m="<<pickup[0]<<","<<pickup[1]<<" xr_m="<<rimDistance[0]<<","<<rimDistance[1]
+                   <<" held="<<carControls.held;
+                log(msg.str());
+            }
+            if(pressRight){
+                std::ostringstream msg;
+                msg<<"CAR R1 vehicle="<<carIdentity<<" rim_m="<<rimDistance[1]
+                   <<" pickup_m="<<pickup[1]<<" palm_mask="<<car.palms.mask<<" draw_age_ms="<<(car.palms.tick ? now-car.palms.tick : 0)
+                   <<" geometry="<<(measuredRim ? "bone" : "seat")
+                   <<" route="<<(carControls.aiming() ? "aim" : carControls.held&2 ? "wheel" : "guarded");
+                log(msg.str());
+            }
+            const unsigned grabbed=carControls.held & ~before;
+            const double previousSteering=carControls.steering;
+            double touchAngles[2]{};
+            if(touch){
+                for(unsigned h=0;h<2;++h)if(grabbed&(1u<<h)){
+                    if(car.palms.observing && car.palms.fresh(h,now,wheelReleased[h])){
+                        gripClock[h]=gx_car::gripAngle(car.palms.angle(h),h,std::abs(previousSteering)<.05);
+                        touchWheel.anchor(h,gripClock[h]);
+                    }else gripClock[h]=touchWheel.capture(h,wheelAngle[h],std::abs(previousSteering)<.05);
+                }
+                const unsigned available=tracked & carControls.held;
+                if(touchWheel.paired && (available==1 || available==2)){
+                    unsigned hand=available==2 ? 1 : 0;
+                    touchWheel.anchor(hand,gripClock[hand]);
+                }
+                if(touchWheel.angles(available,touchAngles))
+                    carControls.wheel.suspendSamples();
+            }
+            carControls.steer(car.vehicle,wheelTracked & in.active_hands,touch ? touchAngles : wheelAngle,
+                              in.stick[0][0],car.travelDegrees);
+            gx_car::Command command{car.vehicle,carControls.held,now,static_cast<float>(carControls.steering)};
+            const double rotation=(previousSteering-carControls.steering)*car.travelDegrees*.017453292519943295;
+            for(unsigned h=0;h<2;++h){
+                if(grabbed&(1u<<h)){
+                    if(!touch)gripClock[h]=gx_car::gripAngle(wheelAngle[h],h,!measuredRim && std::abs(carControls.steering)<.05);
+                    actions.pulse(h,.40f,30000000);
+                }else if(command.held&(1u<<h)){
+                    gripClock[h]=gx_loco::wrap(gripClock[h]+rotation);
+                }
+                command.clock[h]=static_cast<float>(gripClock[h]);
+            }
+            if(touch && grabbed){
+                std::ostringstream msg;
+                msg<<"CAR Quest grab vehicle="<<car.vehicle<<" new="<<grabbed<<" held="<<command.held
+                   <<" measured="<<measuredRim<<" turn="<<command.turn<<" travel_deg="<<car.travelDegrees
+                   <<" left_xy="<<touchWheel.point[0].x<<","<<touchWheel.point[0].y
+                   <<" right_xy="<<touchWheel.point[1].x<<","<<touchWheel.point[1].y
+                   <<" clock_rad="<<command.clock[0]<<","<<command.clock[1];
+                log(msg.str());
+            }
+            if(publishCarCommand(command) && command.held)in.stick[0][0]=0;
+            return;
+        }
+        const bool driver=bikeDriver;
+        const int vehicle=currentBike;
         if (vehicle!=gripVehicle) {
             gripLatch.release(); bikeBars={}; set_bar_held(0,now);
             gripVehicle=vehicle;
         }
-        if (calibrate_grip_center(in,vehicle,now)) return;
+        if (calibrate_grip_center(in,vehicle,now)) {
+            if(bikeWeapon.equipped || bikeWeapon.guarding()){
+                requireCarRelease();
+                filterCarRelease(in,0,0);
+            }
+            bikeWeapon={};bikeWeapon.waitForGrip=true;
+            rightBikeGrip.update(0,false,false,0,in.grip[1]);
+            bikeAimVehicle=0;
+            return;
+        }
         GxPose hit[2]={barTargets[0],barTargets[1]};
         if (vehicle && useGripCenter)
             for (auto& bar:hit) bar=gx_panel::compose(bar,gripCenter);
@@ -495,6 +983,19 @@ struct Session {
         // A bike without a fresh marker pair uses ordinary game input. One captured hand may
         // rest on its grip independently. Two captured physical hands drive only left stick X.
         const unsigned before=unsigned(gripLatch.latched(0)) | (unsigned(gripLatch.latched(1))<<1);
+        const double rightDistance=vehicle ? gx_bike::distance(hudGrip[1],hit[1]) : 0;
+        const auto rightRoute=rightBikeGrip.update(vehicle,tracked[1],approaching[1],rightDistance,in.grip[1]);
+        const bool offBar=!approaching[1] && (bikeChord || rightRoute==gx_grip::BikeRightGrip::VehicleAim);
+        if(vehicle)bikeWeapon.update(tracked[1] && std::isfinite(rightDistance) && (grips&triggers&2),offBar,bikeChord,in.grip[1],in.trigger[1]);
+        const bool aiming=vehicle && bikeWeapon.equipped;
+        const int aimVehicle=aiming ? vehicle : 0;
+        if(bikeAimVehicle.exchange(aimVehicle)!=aimVehicle)
+            log(aiming ? "BIKE R1 routed to native vehicle aim" : "BIKE R1 vehicle aim released");
+        if(vehicle && (aiming || bikeWeapon.draining || bikeWeapon.waitForGrip)) {
+            if(aiming)gripLatch.releaseHand(1);
+            in.grip[1]=0;
+            zone[1]=approaching[1]=false;
+        }
         gripLatch.apply(in.grip,seated,vehicle || (!driver && gripLatchEnabled),zone,now,keep,gripLatchEnabled,fittedHands ? approaching : nullptr);
         bool held[2]{};
         unsigned heldMask=0;
@@ -510,6 +1011,7 @@ struct Session {
                 heldMask|=1u<<h;
             }
         }
+        if(vehicle)in.grip[1]=aiming ? 1.f : 0.f;
         set_bar_held(heldMask,now);
         const double left[]={hudGrip[0].x,hudGrip[0].y,hudGrip[0].z}, right[]={hudGrip[1].x,hudGrip[1].y,hudGrip[1].z};
         const double dt=bikeInputMs ? (now-bikeInputMs)*.001 : 0;
@@ -528,6 +1030,11 @@ struct Session {
         const int crouch=crouch_current();
         if(crouch!=crouchLogged){crouchLogged=crouch;log("CROUCH state="+std::to_string(crouch)+" (0 standing, 1 stealth, 2 low cover)");}
         if (!seatSettingsWatch.changed(GetTickCount64())) return;
+        const bool nextBike=gx_bike_settings::read(gx_bike_settings::bikeWeaponChord)!=0;
+        const bool nextCar=gx_bike_settings::read(gx_bike_settings::carWeaponChord)!=0;
+        if(nextCar!=carChord){carControls.weapon={};carControls.weapon.waitForGrip=true;if(carIdentity)requireCarRelease();}
+        if(nextBike!=bikeChord){bikeWeapon={};bikeWeapon.waitForGrip=true;if(gripVehicle)requireCarRelease();}
+        bikeChord=nextBike;carChord=nextCar;
         bikeSensitivity=gx_bike_settings::read(gx_bike_settings::sensitivity);
         bikeAlignView=gx_bike_settings::read(gx_bike_settings::alignView)!=0;
         bikeBodyFit=gx_bike_settings::riderPoseMode()!=0;
@@ -607,6 +1114,7 @@ struct Session {
         }
     }
 
+    gx_quest::TrainerTap questMenu;
     bool steamVrInput=false,psvr2MenuLogged=false,psvr2ShiftLogged=false;
 
     void initialize(ID3D11Device*d,uint32_t w,uint32_t h,const wchar_t*loader,PreopenedXr* ready=nullptr) {
@@ -642,6 +1150,9 @@ struct Session {
         if(gx_cheeky::gaze_extension_enabled())log(std::string("XR_EYE_GAZE extension=1 system_supported=")+(actions.eyeGazeRequested?"1":"0"));
         // SteamVR reports "SteamVR/OpenXR : playstation_vr2" for PSVR2 through the PC adapter.
         actions.psvr2=strstr(uiProperties.systemName,"playstation_vr2")!=nullptr;
+        std::string systemName=uiProperties.systemName;
+        for(char& c:systemName)if(c>='A' && c<='Z')c=char(c-'A'+'a');
+        actions.questSystem=systemName.find("quest")!=std::string::npos;
         log(std::string("XR_SYSTEM name=")+uiProperties.systemName+" psvr2="+(actions.psvr2?"1":"0"));
         uiMaxLayers=(std::min)(uiProperties.graphicsProperties.maxLayerCount,16u);
         uiMaxWidth=uiProperties.graphicsProperties.maxSwapchainImageWidth;uiMaxHeight=uiProperties.graphicsProperties.maxSwapchainImageHeight;
@@ -801,7 +1312,38 @@ struct Session {
 #include "frame_capture.inl"
     void finish_input(GxInput& out){
         const uint64_t hapticNow=GetTickCount64();
-        const bool bikeHaptics=(script_vehicle()&1)!=0;
+        const bool focused=running && anchored && state==XR_SESSION_STATE_FOCUSED;
+        const bool motionControls=focused && (actions.psvr2 || actions.questTouch());
+        const bool footInput=motionControls && out.head_valid &&
+            !seatSeated.load() && !panel && !overlayState.visible && !cheekyMenuOpen &&
+            !actions.modifierActive && !(out.buttons&(GX_MENU|GX_LCLICK|GX_RCLICK)) &&
+            stealthOnFoot.load() && hapticNow-crouchReportMs.load()<200;
+        // Sample the press independently of the virtual pad so A remains UI confirm.
+        // A held confirm must see a fresh release in gameplay before it can jump.
+        const bool jumpInput=footInput && (out.active_hands&2) && !(out.buttons&~GX_A) &&
+            out.grip[0]<.3f && out.grip[1]<.3f;
+        if(!jumpInput)footJumpRequest=0;
+        else if(jumpReady && (out.buttons&GX_A) && defaultFootPrimary())footJumpRequest=hapticNow;
+        jumpReady=jumpInput && !(out.buttons&GX_A);
+        sprintForward=footInput && (actions.stickActive&1) && out.stick[0][1]>(sprintForward ? .85f : .90f);
+        const int sprintBits=(sprintForward ? footSprintForward : 0) |
+            (footInput && (out.buttons&GX_A) ? footPrimaryPressed : 0);
+        footSprintSample=sprintBits ? (hapticNow<<4)|sprintBits : 0;
+        const bool leftClick=(out.buttons&GX_LCLICK)!=0;
+        if(!motionControls || seatSeated.load())nativeDuckBlockedUntil=0;
+        else if(leftClick || lastStealthL3 || panel || overlayState.visible || cheekyMenuOpen)
+            // The host waits up to 300 ms to distinguish a tap from a double click.
+            // Cover the release and its delayed pulse, then restore keyboard duck.
+            nativeDuckBlockedUntil=hapticNow+500;
+        lastStealthL3=motionControls && leftClick;
+        const bool stealthEligible=motionControls && out.head_valid && (actions.stickActive&2) && !seatSeated.load() &&
+            !panel && !overlayState.visible && !cheekyMenuOpen &&
+            stealthOnFoot.load() && hapticNow-crouchReportMs.load()<200 && !actions.modifierActive &&
+            !out.buttons && out.grip[0]<.30f && out.grip[1]<.30f;
+        if(!stealthEligible)stealthRequest=0;
+        if(stealthFlick.update(stealthEligible,out.stick[1][0],out.stick[1][1]))stealthRequest=hapticNow;
+        const auto car=current_car(hapticNow);
+        const bool bikeHaptics=(script_vehicle()&1)!=0 || car.vehicle!=0;
         if(bikeHaptics!=bikeHapticActive){
             bikeHapticActive=bikeHaptics;rumbleTick=0;nativeRumble={};
             if(bikeHaptics){
@@ -810,23 +1352,66 @@ struct Session {
             }
         }
         const auto engine=engineRunningTick.load();
-        const bool engineOn=bikeHaptics && engine && engine+200>hapticNow;
-        bikeAudio.enable(engineOn && running && state==XR_SESSION_STATE_FOCUSED && !panel && !cheekyMenuOpen);
+        const bool engineOn=car.vehicle ? car.engine : bikeHaptics && engine && engine+200>hapticNow;
+        if(update_weapon_haptics(out,focused && actions.psvr2,bikeHaptics,hapticNow))rumbleTick=0;
         const bool freshRumble=!bikeHaptics && rumbleTick && hapticNow-rumbleTick<=200;
         spatialOwnerGate.input(hapticNow,freshRumble?nativeRumble.heavy:0,freshRumble?nativeRumble.light:0);
         bool accepted=true;
         if(!bikeHaptics)accepted=actions.native_rumble(spatialOwnerGate.issuedHeavy,spatialOwnerGate.issuedLight);
-        vehicle_grip(out);
+        vehicle_grip(out,actions.triggerActive,actions.gripActive);
+        unsigned fire=0;
+        if(motionControls && !panel && !cheekyMenuOpen){
+            const bool bikeDriver=gripVehicle && !car.vehicle && script_vehicle()==3;
+            const bool driver=bikeDriver || (car.vehicle && carSteering && hapticNow<=car.tick+150);
+            const auto& weapon=bikeDriver ? bikeWeapon : carControls.weapon;
+            const bool foot=actions.psvr2 && !seatSeated.load() && !script_vehicle() && !car.vehicle;
+            if((driver && (actions.triggerActive&2)) || (foot && actions.triggerActive)){
+                // 64 is haptics-only when just one on-foot trigger is tracked.
+                // The firing guard still needs its original two-controller sample.
+                fire=(foot && actions.triggerActive!=3 ? 64u : 4u) | (driver ? 8 : 0) | (driver && weapon.equipped ? 16 : 0)
+                     | (driver && (weapon.guarding() || (exitTriggers&2)) ? 32 : 0);
+                for(unsigned h=0;h<2;++h){
+                    const float threshold=(fireTriggers&(1u<<h)) ? .20f : .55f;
+                    if((actions.triggerActive&(1u<<h)) && out.trigger[h]>=threshold)fire|=1u<<h;
+                }
+            }
+        }
+        select_driveby((fire&16) ? (car.vehicle ? car.vehicle : gripVehicle) : 0);
+        if(drivebyOwner){
+            if(hapticNow>=driveStickSettingCheck){
+                wchar_t ini[MAX_PATH];const DWORD len=GetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",ini,MAX_PATH);
+                driveStickEnabled=!len || len>=MAX_PATH || GetPrivateProfileIntW(L"VR",L"vehicle_stick_drive165",1,ini)!=0;
+                driveStickSettingCheck=hapticNow+1000;
+            }
+            const bool route=driveStickEnabled && !overlayState.visible && (actions.stickActive&1);
+            drivebyTarget.publishStick(route ? drivebyOwner : 0,out.stick[0][1],hapticNow);
+        }
+        // Preserve the physical trigger sample for the rider script before
+        // removing it from the camera-directed vehicle attack in the game host.
+        if(drivebyOwner && drivebyTarget.consumeTrigger(drivebyOwner,hapticNow))
+            out.trigger[1]=0;
+        fireTriggers=fire&3;
+        fireSample.store((hapticNow<<8)|fire);
+        const unsigned drivingGrips=car.vehicle ? carControls.held : barHeld;
+        DrivingMotor source;
+        if(bikeHaptics)source=current_motor();
+        const bool fresh=source.vehicle && source.vehicle==(car.vehicle ? car.vehicle : gripVehicle) && hapticNow<=source.tick+160;
+        const bool feedback=engineOn && drivingGrips && running && state==XR_SESSION_STATE_FOCUSED && !panel && !cheekyMenuOpen;
+        const auto mode=gx_bike::drivingSource(feedback && fresh,source.radio,hapticNow>source.lastRadio+500);
+        bikeAudio.enable(mode==gx_bike::DrivingSource::Stereo);
         if(bikeHaptics){
             auto audio=bikeAudio.read();
-            audio.frame=audio.frame.forGrips(barHeld);
+            if(mode==gx_bike::DrivingSource::Revs && hapticNow>=nextHapticGain){
+                drivingGain=gx_bike::hapticGain();nextHapticGain=hapticNow+1000;
+            }
+            audio.frame=gx_bike::drivingFrame(mode,audio.frame,source.rpm,source.throttle,drivingGain,drivingGrips);
             accepted=actions.audio_rumble(audio.frame);
             if(hapticNow-bikeHapticCheck>=5000){
                 bikeHapticCheck=hapticNow;
-                log("BIKE haptics held="+std::to_string(barHeld)+" continuous_xr_calls="+
+                log(std::string(car.vehicle ? "CAR haptics held=" : "BIKE haptics held=")+std::to_string(drivingGrips)+" continuous_xr_calls="+
                     std::to_string(actions.continuousApplications-bikeContinuousStart)+" grip_pulses="+
                     std::to_string(actions.gripApplications-bikePulseStart)+" engine="+std::to_string(engineOn)+
-                    " audio_hr="+std::to_string(audio.status)+" left_hz/amp="+std::to_string(audio.frame.side[0].hz)+"/"+
+                    " source="+(mode==gx_bike::DrivingSource::Stereo ? "stereo" : mode==gx_bike::DrivingSource::Revs ? "rpm" : "silent")+" audio_hr="+std::to_string(audio.status)+" left_hz/amp="+std::to_string(audio.frame.side[0].hz)+"/"+
                     std::to_string(audio.frame.side[0].amplitude)+" right_hz/amp="+std::to_string(audio.frame.side[1].hz)+"/"+
                     std::to_string(audio.frame.side[1].amplitude));
             }
@@ -840,13 +1425,29 @@ struct Session {
         // Native input also runs when gameplay is paused. Do not depend on PrepareCamera.
         if(!begun)poll();
         demand(!terminal,"XR_TERMINAL");
-        auto out=actions.read(running&&!terminal,state==XR_SESSION_STATE_FOCUSED);
+        const bool gameInput=!panel && !overlayState.visible && !cheekyMenuOpen;
+        auto out=actions.read(running&&!terminal,state==XR_SESSION_STATE_FOCUSED,gameInput);
+        if(actions.questTouch()){
+            const auto now=GetTickCount64();
+            uint64_t trainerRowAt=0;
+            if(questMenu.waiting() && overlayState.visible){
+                // The GPU menu publishes its real selected row from PresentShared.
+                auto trainer=GetModuleHandleW(L"gtavxr_trainer.dll");
+                auto row=trainer ? reinterpret_cast<uint64_t(__cdecl*)()>(GetProcAddress(trainer,"GtavxrTrainerEntryTime1")) : nullptr;
+                if(row)trainerRowAt=row();
+            }
+            const bool available=actions.leftMenuAvailable && !cheekyMenuOpen && !panel &&
+                (!overlayState.visible || overlayState.version!=2);
+            auto result=questMenu.update(out,available,actions.leftMenuDown,steamVrInput,overlayState.visible!=0,trainerRowAt,now);
+            if(result==gx_quest::OpenMenu)log("XR_QUEST left_menu tap");
+            if(result==gx_quest::SelectTrainer)log("XR_QUEST Trainer row selected");
+        }else questMenu={};
         cheeky_menu_input(out);
         if(steamVrInput)out.reserved|=GX_INPUT_STEAMVR;
         if(actions.remap.menuSeen&&!psvr2MenuLogged){psvr2MenuLogged=true;log("XR_PSVR2 triangle_touch_r3_menu confirmed");}
-        if(actions.remap.shiftSeen&&!psvr2ShiftLogged){psvr2ShiftLogged=true;log("XR_PSVR2 dpad_shift confirmed");}
+        if(actions.remap.shiftSeen&&!psvr2ShiftLogged){psvr2ShiftLogged=true;log(actions.questTouch() ? "XR_QUEST thumbrest_dpad confirmed" : "XR_PSVR2 dpad_shift confirmed");}
         if(actions.physicalNew)log("XR_INPUT first_press buttons=0x"+[](uint32_t v){char t[12];sprintf_s(t,"%02X",v);return std::string(t);}(actions.physicalNew)+" (A1 B2 X4 Y8 L3=10 R3=20 MENU=40)");
-        if(actions.modifierNew)log("XR_PSVR2 modifier_touch first_seen");
+        if(actions.modifierNew)log(actions.questTouch() ? "XR_QUEST left_thumbrest first_seen" : "XR_PSVR2 modifier_touch first_seen");
         if(!running||terminal||!anchored||state!=XR_SESSION_STATE_FOCUSED||!timing.predictedDisplayTime||GetTickCount64()-last_pose_tick>250){finish_input(out);return out;}
         XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO};li.viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         li.displayTime=timing.predictedDisplayTime+timing.predictedDisplayPeriod;li.space=space;
@@ -884,7 +1485,8 @@ struct Session {
         const uint64_t hapticNow=GetTickCount64();
         // Bike engine/road motors and persistent physical-contact events can renew every frame.
         // The independent grip latch issues its own short edge pulses after raw controller input.
-        if(script_vehicle()&1)return;
+        const auto wheel=carDriverTick.load();
+        if((script_vehicle()&1) || wheel)return;
         if(v.version==1){nativeRumble=v;rumbleTick=hapticNow;spatialOwnerGate.general();return;}
         // Final native owner commit only; never store or refresh the general clock with v2.
         if(!spatialOwnerGate.take(v,nativeRumble,hapticNow))return;
@@ -895,13 +1497,31 @@ struct Session {
         demand(!fault&&begun&&f.size==sizeof(f)&&f.id==frame&&f.generation==generation&&
             f.display_time==timing.predictedDisplayTime&&camera&&out.size==sizeof(out)&&out.version==1,"HANDS_FRAME_ABI");
         out={};out.size=sizeof(out);out.version=1;out.frame=frame;out.generation=generation;out.display_time=f.display_time;
-        if(!visible||!anchored||state!=XR_SESSION_STATE_FOCUSED)return;
+        if(!visible||!anchored||state!=XR_SESSION_STATE_FOCUSED){
+            if(drivebyOwner)drivebyTarget.publish(drivebyOwner,nullptr,0);
+            return;
+        }
         out.valid_mask=actions.locate(space,f.display_time,out.local);
         if (rawMapMask) out.reserved=out.valid_mask;
         wristHandFrame=frame;wristHandValid=(out.valid_mask&1)!=0;wristGrip=out.local[0];
         hudHandFrame=frame;hudHandMask=out.valid_mask;hudGrip[0]=out.local[0];hudGrip[1]=out.local[1];
         GxPose visual[2]={out.local[0],out.local[1]};
-        seat_refresh();locate_bike_grips(out,visual);hand_world(f,camera,out,visual);
+        seat_refresh();locate_bike_grips(out,visual);
+        const bool aiming=markerVehicle && markerVehicle==bikeAimVehicle.load();
+        if(aiming)visual[1]=out.local[1];
+        if(carDriverTick.load() || carIdentity)locate_car_wheel(f,camera,out);
+        // The host checks the physical wrist in its shoulder volume, including
+        // bikes whose fitted skeleton normally owns the right hand target.
+        const bool wheelPose=(hudHandMask&2) && (markerVehicle || carIdentity) &&
+            (shoulderGrip || gx_holster::nearShoulder(pod(shared086::midpoint(pose(f.eyes[0]),pose(f.eyes[1]))),hudGrip[1],1));
+        if(wheelPose){out.valid_mask|=2;visual[1]=hudGrip[1];}
+        hand_world(f,camera,out,visual);
+        if(drivebyOwner){
+            GxHandTargets aim{};
+            aim.valid_mask=actions.locate(space,f.display_time,aim.local,true,2);
+            hand_world(f,camera,aim);
+            drivebyTarget.publish(drivebyOwner,(aim.valid_mask&2) ? aim.world[1] : nullptr,GetTickCount64());
+        }
         if(markerVehicle && skinVehicle.load()==markerVehicle){
             const auto now=GetTickCount64();
             std::lock_guard<std::mutex> lock(skinHandMutex);
@@ -909,7 +1529,7 @@ struct Session {
                 skinHandMask=out.valid_mask&3u;skinHandTick=now;
                 for(unsigned h=0;h<2;++h)if(skinHandMask&(1u<<h))
                     for(unsigned k=0;k<16;++k)skinHands[16*h+k]=float(out.world[h][k]);
-                out.valid_mask&=~3u;
+                out.valid_mask&=(aiming || wheelPose) ? ~1u : ~3u;
             }
         }
     }
@@ -921,6 +1541,7 @@ struct Session {
         out.valid_mask=actions.locate(space,f.display_time,out.local,true);
         if (script_vehicle()==3 && GetTickCount64()-markerTick<=150)
             out.valid_mask=gx_bike::trackedMask(out.valid_mask,barHeld,markerVehicle,gripVehicle);
+        if(carIdentity && current_car(GetTickCount64()).vehicle==carIdentity)out.valid_mask&=~carControls.held;
         hand_world(f,camera,out);
     }
     gx_scope_source::Cache scopeSources;
@@ -955,6 +1576,10 @@ struct Session {
     }
 #include "frame_finish.inl"
     void close() {
+        select_driveby(0);
+        sprintForward=false;footSprintSample=0;jumpReady=false;footJumpRequest=0;
+        stealthFlick={};stealthOnFoot=false;stealthRequest=0;nativeDuckBlockedUntil=0;lastStealthL3=false;
+        bikeAimVehicle=0;
         bikeAudio.close();engineRunningTick=0;
         set_bar_held(0,GetTickCount64());
         seatSettingsWatch.reset();

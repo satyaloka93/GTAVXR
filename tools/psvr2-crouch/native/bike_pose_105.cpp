@@ -70,6 +70,10 @@ struct Binding {
     signed char group[maxBones]{};
     uint64_t token = 0, published = 0, applications = 0, appliedAt = 0;
     Targets targets{};
+    bool cycle=false;
+    float torsoPitch=0,neckPitch=0;
+    XMFLOAT3 pitchAxis{},faceInNeck{};
+    std::array<XMFLOAT3,2> cycleFaceNeck{};
     std::array<XMFLOAT3,4> shoulders{}; // Left/right before, then left/right after.
 };
 struct SavedPalette {
@@ -186,7 +190,22 @@ bool fitHeldArm(const Binding& b, const Skeleton& live, int arm, XMMATRIX* chang
 bool apply(Binding& b, Skeleton* live, SavedPalette& out,bool deferArms=false) {
     if (!live || live!=b.skeleton || live->layout!=b.layout || live->count!=b.count || !live->global) return false;
     XMMATRIX change[roots];
-    for (int j=0; j<roots; ++j) {
+    if (b.cycle) {
+        // Relative rotations about the current animation's pivots. A standing or
+        // pedaling frame may have moved every joint since the script sampled it.
+        auto axis=XMLoadFloat3(&b.pitchAxis);
+        auto around=[&](int j,float angle) {
+            auto pivot=affine(live->global[b.joint[j]]).r[3];
+            return XMMatrixTranslationFromVector(-pivot)*XMMatrixRotationAxis(axis,angle)*XMMatrixTranslationFromVector(pivot);
+        };
+        change[1]=around(1,b.torsoPitch);
+        change[2]=around(2,b.neckPitch)*change[1];
+        for (int j=3;j<=8;++j) {
+            change[j]=change[1];
+            if(j==3 || j==6)
+                XMStoreFloat4x4(&b.targets[j],affine(live->global[b.joint[j]])*change[1]);
+        }
+    } else for (int j=0; j<roots; ++j) {
         if ((deferArms && j>=3 && j<=8) || (j>=3 && j<=5 && (b.held&1)) || (j>=6 && j<=8 && (b.held&2))) continue;
         XMMATRIX from=affine(live->global[b.joint[j]]);
         float det=XMVectorGetX(XMMatrixDeterminant(from));
@@ -198,7 +217,7 @@ bool apply(Binding& b, Skeleton* live, SavedPalette& out,bool deferArms=false) {
     // Prepare the whole pose before publishing any bones. Preserve opaque fourth lanes.
     for (int i=0; i<b.count; ++i) {
         int group=b.group[i];
-        out.changed[i]=group>=0 && !(deferArms && group>=3 && group<=8) && !(group==5 && (b.held&1)) && !(group==8 && (b.held&2));
+        out.changed[i]=(b.cycle ? group>=1 && group<=8 : group>=0) && !(deferArms && group>=3 && group<=8) && !(group==5 && (b.held&1)) && !(group==8 && (b.held&2));
         if (!out.changed[i]) continue;
         const Matrix& src=live->global[i];
         Matrix& dst=out.after[i];
@@ -214,6 +233,11 @@ bool apply(Binding& b, Skeleton* live, SavedPalette& out,bool deferArms=false) {
         const Matrix& after=live->global[bone];
         b.shoulders[hand]={before._41,before._42,before._43};
         b.shoulders[2+hand]={after._41,after._42,after._43};
+    }
+    if(b.cycle){
+        auto neck=affine(live->global[b.joint[2]]);
+        XMStoreFloat3(&b.cycleFaceNeck[0],XMVector3TransformCoord(XMLoadFloat3(&b.faceInNeck),neck));
+        XMStoreFloat3(&b.cycleFaceNeck[1],neck.r[3]);
     }
     out.ped=b.ped; out.skeleton=live; out.layout=b.layout; out.palette=live->global; out.count=b.count;
     ++b.applications;
@@ -262,14 +286,35 @@ uintptr_t afterMountedPose(void* ped,unsigned char pass) {
     return result;
 }
 
+template<typename T> bool readField(const void* object,size_t offset,T& result){
+    auto address=reinterpret_cast<uintptr_t>(object);
+    if(!address || address>UINTPTR_MAX-offset)return false;
+    SIZE_T bytes=0;
+    return ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<const void*>(address+offset),
+                             &result,sizeof(result),&bytes) && bytes==sizeof(result);
+}
+unsigned char* sourceBaseline105(){
+    auto* image=reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
+    IMAGE_DOS_HEADER dos{};IMAGE_NT_HEADERS nt{};
+    if(!readField(image,0,dos) || dos.e_magic!=IMAGE_DOS_SIGNATURE || dos.e_lfanew<0 ||
+       !readField(image,static_cast<size_t>(dos.e_lfanew),nt) || nt.Signature!=IMAGE_NT_SIGNATURE ||
+       nt.FileHeader.TimeDateStamp!=0x6afd6b18 || nt.OptionalHeader.SizeOfImage!=0x4290000)return nullptr;
+    return image;
+}
+float mountedWheelTravel(void* ped,void* vehicle,void* expectedPedTable){
+    void* table=nullptr;void* mountedVehicle=nullptr;void* model=nullptr;
+    uint32_t flags=0;float degrees=0;
+    if(!vehicle || !readField(ped,0,table) || table!=expectedPedTable ||
+       !readField(ped,0x1468,flags) || !(flags&(1u<<30)) ||
+       !readField(ped,0x1570,mountedVehicle) || mountedVehicle!=vehicle ||
+       !readField(vehicle,0x20,model) || !readField(model,0x54c,degrees))return 0;
+    return degrees>=5.f && degrees<=1080.f ? degrees : 0;
+}
+
 // Only the confirmed CPed slot is replaced. Other virtuals and the original code remain intact.
 bool install(void* ped) {
-    auto* image=reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
-    auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
-    if (dos->e_magic!=IMAGE_DOS_SIGNATURE) return false;
-    auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+dos->e_lfanew);
-    if (nt->Signature!=IMAGE_NT_SIGNATURE || nt->FileHeader.TimeDateStamp!=0x6afd6b18 ||
-        nt->OptionalHeader.SizeOfImage!=0x4290000) return false;
+    auto* image=sourceBaseline105();
+    if(!image)return false;
     auto** table=reinterpret_cast<void**>(image+0x21091b8);
     if (field<void**>(ped,0)!=table) return false;
     if (original) return table[90]==reinterpret_cast<void*>(&afterMountedPose);
@@ -319,9 +364,29 @@ extern "C" __declspec(dllexport) int64_t BikePosePublishGrips105(uint64_t token,
     if (!token || token!=binding.token || !targets || held>3) return -1;
     for (int i=0;i<roots;++i) if (!spatiallyFinite(targets[i])) return -2;
     std::memcpy(binding.targets.data(),targets,sizeof(Targets));
+    binding.cycle=false;
     binding.held=held;
     binding.published=GetTickCount64();
     return static_cast<int64_t>(binding.applications);
+}
+extern "C" __declspec(dllexport) int64_t BikeCyclePublish105(uint64_t token,unsigned held,float torso,float neck,
+    float ax,float ay,float az,float fx,float fy,float fz) {
+    Guard lock;
+    if(!token || token!=binding.token || held>3 || !(std::abs(torso)<=XM_PIDIV2 && std::abs(neck)<=XM_PIDIV2))return -1;
+    XMFLOAT3 axis{ax,ay,az},face{fx,fy,fz};
+    if(!(std::abs(length3(XMLoadFloat3(&axis))-1.f)<.001f && length3(XMLoadFloat3(&face))<1.f))return -1;
+    binding.cycle=true;binding.pitchAxis=axis;binding.faceInNeck=face;
+    binding.torsoPitch=torso;binding.neckPitch=neck;binding.held=held;
+    binding.published=GetTickCount64();
+    return static_cast<int64_t>(binding.applications);
+}
+extern "C" __declspec(dllexport) int BikeCycleRead105(uint64_t token,float* points) {
+    Guard lock;
+    if(!points || !token || token!=binding.token || !binding.cycle || !binding.applications ||
+       GetTickCount64()-binding.appliedAt>150)return 0;
+    std::memcpy(points,binding.cycleFaceNeck.data(),6*sizeof(float));
+    std::memcpy(points+6,binding.shoulders.data()+2,6*sizeof(float));
+    return 1;
 }
 extern "C" __declspec(dllexport) void BikePoseEnd105(uint64_t token) {
     Guard lock;
@@ -354,6 +419,34 @@ extern "C" __declspec(dllexport) int64_t BikeHandsBegin105(void* ped,void* bike,
     next.token=++generation;hands=next;handPed.store(ped,std::memory_order_release);
     return next.token;
 }
+extern "C" __declspec(dllexport) void BikeHandsBindSpine105(uint64_t token,int spine,int neck,float parkedPitch){
+    Guard lock;
+    if(!token || token!=hands.token || spine<=0 || neck<=spine || neck>=hands.count || !hands.layout)return;
+    auto parents=field<const short*>(hands.layout,0x38);
+    int ancestor=neck;
+    while(ancestor>spine)ancestor=parents[ancestor];
+    if(ancestor!=spine)return;
+    hands.spine=spine;hands.neck=neck;
+    hands.haveParkedPitch=std::isfinite(parkedPitch);
+    if(hands.haveParkedPitch)hands.parkedPitch=parkedPitch;
+    hands.group[spine]=-2;
+    for(int i=spine+1;i<hands.count;++i)
+        if(hands.group[i]==-1 && parents[i]>=0 && hands.group[parents[i]]==-2)hands.group[i]=-2;
+}
+extern "C" __declspec(dllexport) float BikeHandsParkedPitch105(uint64_t token){
+    Guard lock;
+    return token && token==hands.token && hands.haveParkedPitch ? hands.parkedPitch : NAN;
+}
+extern "C" __declspec(dllexport) void BikeHandsLean105(uint64_t token,int mode,float fx,float fy,float fz,float ux,float uy,float uz){
+    Guard lock;
+    if(!token || token!=hands.token)return;
+    XMFLOAT3 forward{fx,fy,fz},up{ux,uy,uz};
+    auto f=XMLoadFloat3(&forward),u=XMLoadFloat3(&up);
+    if(!(std::abs(length3(f)-1)<.01f && std::abs(length3(u)-1)<.01f && std::abs(dot3(f,u))<.01f))mode=0;
+    if((mode==1 || mode==3) && hands.leanMode!=mode)hands.parkedSince=GetTickCount64();
+    if(!mode){hands.haveParkedPitch=false;hands.haveCycleReference=false;}
+    hands.leanMode=mode;hands.forward=forward;hands.up=up;
+}
 extern "C" __declspec(dllexport) int BikeHandsRest105(uint64_t token,const Matrix* rest){
     Guard lock;
     if(!token || token!=hands.token || !rest)return 0;
@@ -368,14 +461,67 @@ extern "C" __declspec(dllexport) void BikeHandsApproach105(uint64_t token,unsign
     hands.approachMask=mask & 3;hands.approachTick=GetTickCount64();
     hands.approach[0]={lx,ly,lz};hands.approach[1]={rx,ry,rz};
 }
-extern "C" __declspec(dllexport) float BikeHandsUpdateXYZ105(uint64_t token,unsigned held,
+extern "C" __declspec(dllexport) float BikeHandsUpdatePose105(uint64_t token,unsigned held,int weapon,
                                                             float lx,float ly,float lz,float rx,float ry,float rz){
     Guard lock;
     if(!token || token!=hands.token || held>3)return -1;
     auto now=GetTickCount64();
     bool fresh=hands.held==held && hands.measuredMask==held && now-hands.measuredAt<=150;
+    hands.weapon=weapon!=0;
     hands.tick=now;hands.held=held;hands.bars[0]={lx,ly,lz};hands.bars[1]={rx,ry,rz};
     return fresh ? std::max(held&1 ? hands.error[0]:0.f,held&2 ? hands.error[1]:0.f) : -1.f;
+}
+extern "C" __declspec(dllexport) float BikeHandsUpdateXYZ105(uint64_t token,unsigned held,
+                                                            float lx,float ly,float lz,float rx,float ry,float rz){
+    return BikeHandsUpdatePose105(token,held,0,lx,ly,lz,rx,ry,rz);
+}
+// SourceBaseline's ordinary steeringwheel path reads the model-specific
+// one-sided travel in degrees, then converts to radians at RVA 0x1892cb.
+extern "C" __declspec(dllexport) float CarWheelTravel105(void* ped,void* vehicle){
+    auto* image=sourceBaseline105();
+    constexpr unsigned char modelRead[]={0x48,0x8b,0x4f,0x20,0xf3,0x0f,0x10,0xb1,0x4c,0x05,0x00,0x00};
+    unsigned char code[sizeof(modelRead)]{};
+    if(!image || !readField(image,0x1892bf,code) || std::memcmp(code,modelRead,sizeof(code)))return 0;
+    return mountedWheelTravel(ped,vehicle,image+0x21091b8);
+}
+extern "C" __declspec(dllexport) int CarHandsUpdate105(uint64_t token,unsigned held,
+        float px,float py,float pz,float ax,float ay,float az,float ux,float uy,float uz,
+        float leftAngle,float rightAngle){
+    Guard lock;
+    if(!token || token!=hands.token)return 0;
+    auto now=GetTickCount64();
+    unsigned previous=hands.carWheel && now-hands.tick<=200 ? hands.held : 0;
+    hands.carWheel=true;hands.tick=now;hands.held=0;
+    hands.observePalms=false;
+    const bool observe=(held&4)!=0;
+    held&=~4u;
+    hands.freePalmMask&=~(held^previous);
+    if(!held && !observe)return 1;
+    XMFLOAT3 pivot{px,py,pz},axis{ax,ay,az},approxUp{ux,uy,uz};
+    auto normal=XMLoadFloat3(&axis),up=XMLoadFloat3(&approxUp);
+    if(held>3 || !(length3(XMLoadFloat3(&pivot))<3.f && std::abs(length3(normal)-1.f)<.02f &&
+        std::isfinite(leftAngle) && std::isfinite(rightAngle)))return 0;
+    normal=XMVector3Normalize(normal);
+    up-=normal*dot3(normal,up);
+    if(!(length3(up)>.1f && length3(up)<1.1f))return 0;
+    hands.observePalms=observe;hands.held=held;hands.wheelPivot=pivot;
+    XMStoreFloat3(&hands.wheelAxis,normal);XMStoreFloat3(&hands.wheelUp,XMVector3Normalize(up));
+    for(unsigned h=0;h<2;++h)if(held&(1u<<h)){
+        if(!(previous&(1u<<h)))hands.gripBegan[h]=now;
+        float clock=h ? rightAngle : leftAngle;
+        // +pi and -pi are the same contact. Keep the previous representation
+        // for sub-pixel changes to avoid numerical jitter at the clock seam.
+        if(!(previous&(1u<<h)) || std::abs(std::remainder(clock-hands.requestedClock[h],XM_2PI))>.00001f)
+            hands.requestedClock[h]=clock;
+    }
+    return 1;
+}
+extern "C" __declspec(dllexport) int CarFreePalms105(uint64_t token,float* points,uint64_t* tick){
+    Guard lock;
+    if(!token || hands.token!=token || !hands.observePalms || !points || !tick)return -1;
+    *tick=hands.freePalmTick;
+    std::copy_n(hands.freePalm,6,points);
+    return int(hands.freePalmMask & ~hands.held);
 }
 extern "C" __declspec(dllexport) void BikeHandsEnd105(uint64_t token){
     Guard lock;

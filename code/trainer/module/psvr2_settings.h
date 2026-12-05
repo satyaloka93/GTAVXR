@@ -48,6 +48,13 @@ class Psvr2Settings {
         value=next;
         return true;
     }
+    static bool weaponMode(Transport& m,const char* label,const gx_bike_settings::Setting& setting,int& value){
+        if(!choice(m,label,value ? "Toggle R1 + R2" : "Hold R1","Away from the control, hold R1 to aim or use R1 + R2 to equip and holster."))return true;
+        if(!gx_bike_settings::write(setting,!value))return false;
+        value=!value;
+        m.rows.back().value=value ? "Toggle R1 + R2" : "Hold R1";
+        return true;
+    }
     static bool slider(Transport& m,const char* label,const char* unit,const char* help,
                        const gx_bike_settings::Setting& setting,int& value,unsigned model=0,int displayOrigin=0) {
         char display[24];
@@ -88,6 +95,8 @@ public:
     }
 private:
     int seat_=-1, grip_=-1, bars_=-1;
+    int bikeWeapon_=gx_bike_settings::read(gx_bike_settings::bikeWeaponChord);
+    int carWeapon_=gx_bike_settings::read(gx_bike_settings::carWeaponChord);
     int sensitivity_=gx_bike_settings::read(gx_bike_settings::sensitivity);
     int viewHeight_=gx_bike_settings::read(gx_bike_settings::viewHeight);
     int viewForward_=gx_bike_settings::read(gx_bike_settings::viewForward);
@@ -120,6 +129,8 @@ public:
         }
         bool ok=mode(m,"PSVR2 Bike Stabiliser",L"gtavxr_seat_stabilizer.txt","Smooths bounce and sideways wobble on bikes.",seat_,true);
         ok=mode(m,"PSVR2 Vehicle Grip Toggle",L"gtavxr_grip_latch.txt","Tap grip to hold a vehicle control. Tap again to release.",grip_) && ok;
+        ok=weaponMode(m,"Car Weapon Grip",gx_bike_settings::carWeaponChord,carWeapon_) && ok;
+        ok=weaponMode(m,"Bike Weapon Grip",gx_bike_settings::bikeWeaponChord,bikeWeapon_) && ok;
         ok=mode(m,"PSVR2 Handlebar Steering",L"gtavxr_bike_steer.txt","Grip both handlebars to steer. Requires the PSVR2 crouch script.",bars_) && ok;
         ok=slider(m,"Bike Steering Sensitivity","%","Higher values need less arm travel. At 100%, move each hand 5 cm in opposite directions for maximum steering.",
                   gx_bike_settings::sensitivity,sensitivity_) && ok;

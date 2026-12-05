@@ -50,3 +50,16 @@ EXPORTS
     GtavxrBikeSkinAnchor1 @49
     GtavxrBikeApproach1 @50
     GtavxrBikeEngine1 @51
+    GtavxrBikeCycleFit1 @52
+    GtavxrCarWheel1 @53
+    GtavxrDrivingEngine1 @54
+    GtavxrCarPictureSample1 @55
+    GtavxrCarControl1 @56
+    GtavxrPsvr2FireInput1 @57
+    GtavxrPsvr2DrivebyAim1 @58
+    GtavxrPsvr2BikeFireAim1 @59
+    GtavxrPsvr2DriverFireAim1 @60
+    GtavxrPsvr2WeaponFeedback1 @61
+    GtavxrPsvr2BikeDriveStick1 @62
+    GtavxrPictureContext1 @63
+    GtavxrCarControl2 @64

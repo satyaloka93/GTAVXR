@@ -32,6 +32,7 @@ namespace GtavxrSuite {
             foreach(string id in profile.mods??new List<string>()){
                 if(options.OmittedMods.Contains(id)||result.Any(item=>item.id==id)) continue;
                 var mod=lib.Mod(id);
+                if(Psvr2Release.ReplacesMod(version,mod))continue;
                 string issue=mod==null?"MOD_MISSING":CheckMod(mod,version,checks);
                 var companion=mod==null||mod.companion==null?null:lib.Mod(mod.companion);
                 if(issue==null&&mod.companion!=null){

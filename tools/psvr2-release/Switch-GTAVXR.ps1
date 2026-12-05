@@ -38,6 +38,8 @@ function Read-Mode {
     $hash = Read-Hash $Launcher
     if ($hash -eq $release.upstream) { return 'Upstream' }
     if ($hash -eq $release.port) { return 'Port' }
+    # Both published PSVR2.1 and PSVR2.2 packages produced the same launcher.
+    if ($hash -eq 'EF65014ADF53DAE2ECD62364832D422654D5F03CF8F32BF944F392F2B1E04A09') { return 'PSVR2.1/.2' }
     if ($hash -eq $developmentHash) { return 'Development' }
     throw "Unrecognized launcher at $Launcher ($hash). Select upstream 1.0.5, the PSVR2 release or its supported development launcher."
 }
@@ -102,9 +104,10 @@ if (!$Launcher) { $Launcher = Pick-Launcher }
 $Launcher = (Resolve-Path -LiteralPath $Launcher).ProviderPath
 $current = Read-Mode
 Write-Host "Launcher: $Launcher"
-Write-Host "Active build: $current"
+if ($current -eq 'Port') { Write-Host "Active build: $($release.release)" }
+else { Write-Host "Active build: $current" }
 if ($Mode -eq 'Menu') {
-    Write-Host '1. Use PSVR2 port'
+    Write-Host "1. Use PSVR2 port ($($release.release))"
     Write-Host '2. Restore upstream 1.0.5'
     Write-Host '3. Exit'
     switch (Read-Host 'Choose 1, 2 or 3') {

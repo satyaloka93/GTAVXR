@@ -1,6 +1,8 @@
 // Host test for psvr2_input.h:  g++ -std=c++17 -I.. psvr2_input_test.cpp -o t && ./t
 #include "../psvr2_input.h"
+#include "../quest_input.h"
 #include <cstdio>
+#include <initializer_list>
 #include <cstring>
 static int failures = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
@@ -13,6 +15,15 @@ static unsigned clicks(uint32_t b) { return ((b & GX_LCLICK) ? 1u : 0u) | ((b & 
 static GxInput step(gx_psvr2::Remap& m, bool psvr2, bool mod, GxInput i) { m.apply(i, psvr2, mod, clicks(i.buttons)); return i; }
 
 int main() {
+    {
+        gx_psvr2::StealthFlick flick;
+        CHECK(!flick.update(true,0,-1)); // already deflected at startup
+        CHECK(!flick.update(true,0,0) && flick.update(true,.1f,-.8f));
+        CHECK(!flick.update(true,0,-1) && !flick.update(true,0,-.4f) && !flick.update(true,0,-1));
+        CHECK(!flick.update(true,0,0) && flick.update(true,0,-1));
+        CHECK(!flick.update(true,0,0) && !flick.update(true,.8f,-.8f) && !flick.update(true,0,-1));
+        CHECK(!flick.update(true,0,0) && !flick.update(false,0,-1) && !flick.update(true,0,-1));
+    }
     // Other headsets: every button/stick combination passes through untouched, even with the modifier
     // action reporting true (it is never read off-PSVR2, but the policy must not depend on that).
     {
@@ -84,6 +95,38 @@ int main() {
         GxInput o = step(m, true, true, in(GX_MENU, 0, 0, .9f, 0));
         CHECK(o.buttons == (GX_LCLICK | GX_RCLICK));
         CHECK(!(o.reserved & GX_INPUT_BOTH_CLICKS));
+    }
+    // Quest's thumbrest shifts the right stick in all four directions. R3 is independent.
+    for(unsigned axis=0;axis<2;++axis)for(float direction:{-1.f,1.f}){
+        gx_psvr2::Remap map;
+        auto neutral=in(0,.4f,0,.25f,.25f);map.apply(neutral,false,true,3,true);
+        CHECK(!neutral.buttons && neutral.stick[1][0]==0 && neutral.stick[1][1]==0);
+        auto shifted=in(0,.4f,0);shifted.stick[1][axis]=direction;map.apply(shifted,false,true,3,true);
+        CHECK(shifted.buttons==(GX_LCLICK|GX_RCLICK) && shifted.stick[1][axis]==direction &&
+              shifted.stick[0][0]==.4f && !(shifted.reserved&GX_INPUT_BOTH_CLICKS));
+        auto released=in(GX_RCLICK,0,0,.9f,0);map.apply(released,false,false,3,true);
+        CHECK(released.buttons==GX_RCLICK && released.stick[1][0]==.9f && !map.menuSeen);
+    }
+    for(bool steam:{false,true}){
+        gx_quest::TrainerTap menu;
+        auto sample=[&](uint64_t t,bool down,bool visible,uint64_t entry,bool active=true){
+            auto input=in(0);auto action=menu.update(input,active,down,steam,visible,entry,t);
+            if(action==gx_quest::OpenMenu)CHECK(input.buttons==uint32_t(steam ? GX_LCLICK|GX_RCLICK : GX_MENU));
+            if(action==gx_quest::SelectTrainer)CHECK(input.buttons==GX_A);
+            return action;
+        };
+        CHECK(sample(100,false,false,0)==gx_quest::NoAction);
+        CHECK(sample(110,true,false,0)==gx_quest::NoAction);
+        CHECK(sample(210,false,false,0)==gx_quest::OpenMenu);
+        CHECK(sample(225,false,false,0)==gx_quest::NoAction);
+        CHECK(sample(240,false,true,120)==gx_quest::NoAction); // unrelated old menu
+        CHECK(sample(260,false,true,250)==gx_quest::SelectTrainer);
+        CHECK(sample(280,false,true,270)==gx_quest::NoAction);
+        sample(300,true,true,0);CHECK(sample(375,false,true,350)==gx_quest::OpenMenu);
+        CHECK(!menu.waiting());sample(395,false,false,0);
+        sample(410,true,false,0);CHECK(sample(900,false,false,0)==gx_quest::NoAction);
+        sample(920,true,false,0);sample(940,true,false,0,false);
+        CHECK(sample(960,false,false,0)==gx_quest::NoAction);
     }
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures != 0;

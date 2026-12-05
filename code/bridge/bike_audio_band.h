@@ -13,6 +13,29 @@ struct BassFrame {
     }
 };
 
+// The radio shares GTA's final stereo mix. With a station selected, generate
+// engine feedback exclusively from normalized vehicle revs and throttle.
+inline BassFrame engineRevs(float rpm,float throttle,float gain){
+    if(!(rpm>0 && rpm<=1.2f && std::isfinite(throttle) && gain>0))return {};
+    rpm=std::min(rpm,1.f);
+    float load=std::clamp(std::abs(throttle),0.f,1.f);
+    float hz=32.f+116.f*rpm;
+    float amplitude=std::min(.65f,gain*(.018f+.15f*rpm+.14f*load*rpm));
+    return {{ {amplitude,hz},{amplitude,hz} }};
+}
+
+enum class DrivingSource { Silent, Stereo, Revs };
+inline DrivingSource drivingSource(bool enabled,bool radio,bool mixClear){
+    if(!enabled)return DrivingSource::Silent;
+    if(radio)return DrivingSource::Revs;
+    return mixClear ? DrivingSource::Stereo : DrivingSource::Silent;
+}
+inline BassFrame drivingFrame(DrivingSource source,const BassFrame& stereo,float rpm,float throttle,float gain,unsigned grips){
+    if(source==DrivingSource::Revs)return engineRevs(rpm,throttle,gain).forGrips(grips);
+    if(source==DrivingSource::Stereo)return stereo.forGrips(grips);
+    return {};
+}
+
 // 44.1 kHz stereo PCM. Filter before decimation, then measure each channel
 // independently over a 61 ms Hann window with a 30 ms hop.
 class StereoBass {

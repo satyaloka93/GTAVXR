@@ -7,6 +7,9 @@
 #include "settings_pages.h"
 #ifdef GTAVXR_PSVR2_TRAINER
 #include "psvr2_settings.h"
+#include <atomic>
+static std::atomic<uint64_t> trainerEntryTime{0};
+extern "C" __declspec(dllexport) uint64_t GtavxrTrainerEntryTime1(){return trainerEntryTime.load();}
 #endif
 #include "appearance_ini.h"
 #include "theme_ini.h"
@@ -472,6 +475,9 @@ static int tick(const Input2*input,Frame2*frame){
      !runtime.bindCloseCleanup(releaseClonesOnClose,NULL)||!runtime.add(routine,NULL))return ModuleError;
   session=input->session;if(!configured)appearance.language=input->language;
  }
+#ifdef GTAVXR_PSVR2_TRAINER
+ if(input->visible || input->closeRequested)trainerEntryTime=0;
+#endif
  currentInput=*input;memset(&produced,0,sizeof(produced));produced.size=sizeof(produced);produced.version=ModuleAbiVersion3;
  executing=true;stats.permit(true);weather.permit(true);characters.permit(true);pedActions.permit(true);overlays.permit(true);playerActions.permit(true);clones.permit(true);replenishment.permit(true);playerRoutine.permit(true);abilities.permit(true);vehicles.permit(true);vehicleOptions.permit(true);legacyCheats.permit(true);retained.permit(true);teleportActions.permit(true);
  int result=ModuleError;try{result=runtime.tick(*input);}catch(...){result=ModuleError;}
@@ -514,5 +520,13 @@ extern "C" __declspec(dllexport) int GtavxrMenyooPresentShared(const SharedMenu*
  for(unsigned i=0;i<result.commands.size();++i)if(result.commands[i].text==localCounter&&
      result.commands[i].rightAligned&&result.commands[i].font==0&&result.commands[i].scale==.26f){
   char counter[48];sprintf_s(counter,"%u / %u",input->selected+1,input->total);result.commands[i].text=counter;}
- return encodePresentation(result,input->generation,*output)?Success:ModuleError;
+ const bool presented=encodePresentation(result,input->generation,*output);
+#ifdef GTAVXR_PSVR2_TRAINER
+ // Both supported languages call the first root entry Trainer. The host may include the submenu arrow.
+ const char* label=input->rows[0].label;
+ const bool entry=input->selected==0 && input->offset==0 && input->rows[0].enabled &&
+     (!strcmp(label,"Trainer") || !strcmp(label,"Trainer  >"));
+ trainerEntryTime=presented && entry ? GetTickCount64() : 0;
+#endif
+ return presented?Success:ModuleError;
 }

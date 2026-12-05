@@ -235,7 +235,8 @@ public:
         try { open(); } catch(const Error& e) { fail(e); return 1; }
         state_ = gx_eye_chain::CHAIN;
         say("EYE_CHAIN state=chain render=" + std::to_string(rw_) + "x" + std::to_string(rh_) + " output=" + std::to_string(ow_) + "x" + std::to_string(oh_) +
-            " sr=" + std::to_string(srOn_ ? 1 : 0) + " nr=" + std::to_string(nrReady_ ? 1 : 0) + (nrNote_.empty() ? "" : " nr_note=" + nrNote_));
+            " sr=" + std::to_string(srOn_ ? 1 : 0) + " upscale=" + std::to_string(upscale_) +
+            " ngx_sr_quality=" + std::to_string(srOn_ ? gx_eye_chain::NgxSrQuality(upscale_) : -1) + " nr=" + std::to_string(nrReady_ ? 1 : 0) + (nrNote_.empty() ? "" : " nr_note=" + nrNote_));
         return 0;
     }
     // the guides of the eye whose capture comes next (NULL = no fresh guides: that eye starts a new history) and the scene depth
@@ -431,7 +432,7 @@ private:
             for(auto& e : eyes_) {
                 n = sr_.alloc(&e.srP); if(!NgxGood(n) || !e.srP) throw Error{"sr_alloc", n};
                 sr_.setU(e.srP, "Width", rw_); sr_.setU(e.srP, "Height", rh_); sr_.setU(e.srP, "OutWidth", ow_); sr_.setU(e.srP, "OutHeight", oh_);
-                sr_.setU(e.srP, "PerfQualityValue", 0); sr_.setU(e.srP, "DLSS.Feature.Create.Flags", (1u << 1) | (1u << 3) | (1u << 6));  // MV low-res, depth inverted, auto exposure
+                sr_.setU(e.srP, "PerfQualityValue", gx_eye_chain::NgxSrQuality(upscale_)); sr_.setU(e.srP, "DLSS.Feature.Create.Flags", (1u << 1) | (1u << 3) | (1u << 6));  // MV low-res, depth inverted, auto exposure
                 sr_.setU(e.srP, "CreationNodeMask", 1); sr_.setU(e.srP, "VisibilityNodeMask", 1);
                 n = sr_.create(list_.Get(), e.srP, &e.srH); if(!NgxGood(n) || !e.srH) throw Error{"sr_create", n};
                 submit_and_wait("sr_create_submit");

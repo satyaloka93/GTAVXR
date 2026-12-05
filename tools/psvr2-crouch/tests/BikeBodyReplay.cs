@@ -157,7 +157,112 @@ class BikeBodyReplay
         Check(rows==12,"single-seat ride sample count");
         Console.WriteLine("Articulated fit feasible for all 12 ride samples using estimated lumbar pivots.");
     }
+    static void Bicycle(bool road){
+        // Two synthetic seated geometries in vehicle axes, with distinct bar heights and setbacks.
+        Vector3 spine=V(0,-.10f,.63f),neck=road ? V(0,.21f,.88f) : V(0,-.04f,1.02f);
+        Vector3 left=neck+V(-.19f,-.025f,-.04f),right=left+V(.38f,0,0);
+        Vector3 face=neck+V(0,.12f,.14f);
+        Vector3 barL=road ? V(-.21f,.52f,.64f) : V(-.28f,.31f,.80f);
+        Vector3 barR=V(-barL.X,barL.Y,barL.Z);
+        Matrix bend=Matrix.RotationAxis(V(1,0,0),(road ? .24f : -.24f));
+        Vector3 eye=spine+bend.TransformVector(face-spine);
+        FixedViewRider.Fit fit;
+        Check(FixedViewRider.SolveBicycle(spine,neck,face,eye,left,right,barL,barR,.55f,.55f,out fit),"bicycle solve");
+        Matrix trunk=Matrix.RotationAxis(V(1,0,0),fit.Torso*(float)Math.PI/180);
+        Matrix head=Matrix.RotationAxis(V(1,0,0),fit.Neck*(float)Math.PI/180);
+        Vector3 n=spine+trunk.TransformVector(neck-spine);
+        Vector3 a=spine+trunk.TransformVector(left-spine),b=spine+trunk.TransformVector(right-spine);
+        Check(fit.Slide==Vector3.Zero && Math.Abs(fit.Torso)>0 && (n+head.TransformVector(trunk.TransformVector(face-neck))-eye).Length()<.055f,"bicycle upper body fit");
+        Check(BikeBodyPose.CollarFits(eye,n,a,b) && (barL-a).Length()<=.562f && (barR-b).Length()<=.562f,"bicycle collar and reach");
+        Check(!FixedViewRider.SolveBicycle(spine,neck,face,eye,left,right,barL,barR+V(0,1,0),.55f,.55f,out fit),"unreachable bicycle bar");
+        Console.WriteLine("Passed synthetic {0} bicycle geometry.",road ? "road" : "upright");
+    }
+    static void WeaponFire()
+    {
+        const int left=1, right=2, foot=4, car=12, aim=16, chord=32;
+        // A tilted side-facing model, independent of head, wrist and vehicle heading.
+        Vector3 root=V(-404.3f,127.6f,65.5f),dir=V(-.8f,0,.6f),axis;
+        Vector3 muzzle=root+dir*.19f+V(0,.02f,.01f);
+        Check(DriverShotTrigger.BarrelAxis(root,root+dir,muzzle,out axis) && (axis-dir).Length()<.0001f,"sideways weapon sights");
+        Check(!DriverShotTrigger.BarrelAxis(root,root,muzzle,out axis) &&
+              !DriverShotTrigger.BarrelAxis(root,root+dir,Vector3.Zero,out axis),"invalid or missing weapon transform");
+        var bike=new DriverShotTrigger();
+        Check(!bike.Update(42,11,62,true,1,200) && !bike.Update(42,11,30,true,10,200),"draw fired");
+        Check(!bike.Update(42,11,28,true,20,200) && bike.Update(42,11,30,true,30,200),"released then deliberate bike shot");
+        Check(!bike.Update(42,11,30,true,100,200) && bike.Update(42,11,30,true,230,200),"weapon shot interval");
+        Check(!bike.Update(42,11,30,false,500,200) && !bike.Update(42,11,30,true,520,200),"tracking loss fired");
+        Check(!bike.Update(42,11,28,true,530,200) && !bike.Update(42,12,30,true,550,200),"weapon swap fired");
+        var guard = new DrivingFireGuard();
+        Check(!guard.ObserveFrame(foot) && !guard.CheckOnFoot, "on-foot input before a drive");
+        Check(!guard.ObserveFrame(car) && !guard.CheckOnFoot, "ordinary car weapons use game inputs");
+        Check(guard.ObserveFrame(car|chord|right), "equip squeezes cannot fire");
+        Check(guard.ObserveFrame(car|aim|left), "car brake cannot authorize a shot");
+        Check(!guard.ObserveFrame(car|aim|right), "deliberate car trigger");
+        Check(guard.ObserveFrame(car|aim|chord|right), "holster squeezes cannot fire");
+        Check(!guard.ObserveFrame(foot|right) && guard.CheckOnFoot, "foot guard after car");
+        Check(guard.BlockOnFoot(1, 100, foot|right), "inherited car trigger");
+        Check(guard.BlockOnFoot(1, 100, foot), "idle firearm");
+        Check(!guard.BlockOnFoot(1, 101, foot|right), "fresh trigger exactly on equip");
+        Check(!guard.BlockOnFoot(1, 101, foot|right), "sustained fire");
+        Check(guard.BlockOnFoot(1, 102, foot|right), "held trigger on weapon swap");
+        Check(!guard.BlockOnFoot(1, 102, foot|right|left), "independent fresh left trigger");
+        Check(guard.BlockOnFoot(1, 102, foot|right), "right trigger still inherited");
+        Check(guard.BlockOnFoot(1, 102, foot), "right release");
+        Check(!guard.BlockOnFoot(1, 102, foot|right), "right deliberately pressed again");
+        Check(guard.BlockOnFoot(2, 102, foot|right), "actor swap with trigger held");
+        Check(!guard.ObserveFrame(0) && !guard.CheckOnFoot, "inactive or stale VR input");
+        Check(!guard.ObserveFrame(foot) && guard.CheckOnFoot &&
+              guard.BlockOnFoot(2, 102, foot|right), "reacquiring a held controller");
+        Check(DrivingFireGuard.IsFirearm(GTA.WeaponGroup.SMG) &&
+              DrivingFireGuard.IsFirearm(GTA.WeaponGroup.Pistol) &&
+              !DrivingFireGuard.IsFirearm(GTA.WeaponGroup.Unarmed) &&
+              !DrivingFireGuard.IsFirearm(GTA.WeaponGroup.Thrown) &&
+              !DrivingFireGuard.IsFirearm(GTA.WeaponGroup.Melee) &&
+              !DrivingFireGuard.IsFirearm(GTA.WeaponGroup.FireExtinguisher), "on-foot firearm scope");
+        Console.WriteLine("Car chord, brake, equip, held-trigger, swap and input-loss fire checks passed.");
+    }
     static void Main(string[] args){
+        var sprint=new StickSprint();
+        Check(!sprint.Down(false,10) && sprint.Down(true,11) && sprint.Down(true,110) &&
+              !sprint.Down(true,111) && !sprint.Down(true,175) && sprint.Down(true,176) &&
+              !sprint.Down(true,600) && sprint.Down(true,800) && !sprint.Down(false,801) &&
+              sprint.Down(true,802),"full stick must produce fresh sprint edges at normal and low frame rates");
+        uint pistol=(uint)GTA.WeaponHash.Pistol, unarmed=(uint)GTA.WeaponHash.Unarmed;
+        string foot=GtavxrPsvr2Crouch.PictureContext(0,0,null,unarmed,true,unarmed);
+        Check(foot.StartsWith("vehicle=on_foot equipped_weapon=Unarmed(0xA2719263)"),"unarmed picture on foot");
+        string bike=GtavxrPsvr2Crouch.PictureContext(42,(uint)GTA.VehicleHash.Bati,"BATI",pistol,true,unarmed);
+        Check(bike.Contains("vehicle=Bati(") && bike.Contains("vehicle_handle=42") &&
+              bike.Contains("equipped_weapon=Unarmed(") && bike.Contains("selected_weapon=Pistol("),"bike picture with holstered selection");
+        string custom=GtavxrPsvr2Crouch.PictureContext(13,0x11111111,"ADDONCAR",0x22222222,false,0);
+        Check(custom.Contains("ADDONCAR(0x11111111)") && custom.Contains("equipped_weapon=unavailable") &&
+              custom.Contains("unknown(0x22222222)"),"unlisted models and unreadable weapon");
+        Check(GtavxrPsvr2Crouch.PictureContext(0,0,null,pistol,true,pistol).Contains("equipped_weapon=Pistol(0x1B06D571)"),"armed picture on foot");
+        var feedback=new WeaponShotFeedback();
+        Check(feedback.Observe(1,11,false,0,10,false,100,85)==0 &&
+              feedback.Observe(1,11,false,2,10,false,110,85)==0,"drawing and trigger pressure alone");
+        Check(feedback.Observe(1,11,false,2,9,false,120,85)==2 &&
+              feedback.Observe(1,11,false,2,9,true,135,85)==0 &&
+              feedback.Observe(1,11,false,2,8,true,205,85)==2,"one right pulse per actual round");
+        Check(feedback.Observe(1,11,false,0,10,false,320,85)==0 &&
+              feedback.Observe(1,11,false,1,10,false,400,85)==0 &&
+              feedback.Observe(1,11,false,0,9,true,412,85)==1,"reload and left tap reported after release");
+        Check(feedback.Observe(1,11,true,0,8,false,520,85)==0 &&
+              feedback.Observe(1,11,true,2,7,false,530,85)==2,"vehicle shot");
+        Check(feedback.Observe(1,12,false,0,1,false,630,85)==0 &&
+              feedback.Observe(1,12,false,2,1,false,650,85)==0,"swap and dry trigger");
+        Check(feedback.Observe(1,12,false,3,0,true,700,85)==3 &&
+              WeaponShotFeedback.GripHand(.19f,.04f)==2 && WeaponShotFeedback.GripHand(.04f,.19f)==1 &&
+              WeaponShotFeedback.GripHand(.07f,.08f)==2,"both triggers use actual grip or overlapping right grip");
+        Console.WriteLine("Passed shot evidence, right and left recoil, automatic fire, reload, swap and driving.");
+        GTA.Control drive;float amount;
+        Check(DriverShotTrigger.DriveControl(1,true,out drive,out amount) && drive==GTA.Control.VehiclePushbikePedal && amount==1 &&
+              DriverShotTrigger.DriveControl(-1,true,out drive,out amount) && drive==GTA.Control.VehiclePushbikeRearBrake &&
+              DriverShotTrigger.DriveControl(.56f,false,out drive,out amount) && drive==GTA.Control.VehicleAccelerate && Math.Abs(amount-.5f)<.001f &&
+              DriverShotTrigger.DriveControl(-1,false,out drive,out amount) && drive==GTA.Control.VehicleBrake &&
+              !DriverShotTrigger.DriveControl(.1f,true,out drive,out amount) &&
+              !DriverShotTrigger.DriveControl(2,true,out drive,out amount),"equipped bike pedal, throttle, brake and neutral");
+        WeaponFire();
+        Bicycle(false);Bicycle(true);
         if(args.Length>1)SingleSeat(args[1]);
         if(args.Length>0)RideSeatGeometry(args[0]);
         RebuildChildPose();

@@ -2,23 +2,10 @@
 // VS2012-compatible policy shared by native integration and offline controls.
 #include "../core/input.h"
 #include <math.h>
-#include <float.h>
+#include "locomotion_math.h"
 #include <string.h>
 namespace gx_loco
 {
-inline bool finite(double x)
-{
-    return _finite(x) != 0;
-}
-inline double clamp(double x, double lo, double hi)
-{
-    return x < lo ? lo : (x > hi ? hi : x);
-}
-inline double wrap(double x)
-{
-    const double pi = 3.14159265358979323846;
-    return x - 2 * pi * floor((x + pi) / (2 * pi));
-}
 inline double yaw(const GxPose& p)
 {
     return atan2(2 * (p.qw * p.qy + p.qx * p.qz), 1 - 2 * (p.qy * p.qy + p.qx * p.qx));

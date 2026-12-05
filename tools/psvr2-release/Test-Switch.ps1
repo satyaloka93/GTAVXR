@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Upstream, [Parameter(Mandatory)][string]$TestRoot, [string]$DevelopmentLauncher)
+param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Upstream, [Parameter(Mandatory)][string]$TestRoot, [string]$DevelopmentLauncher, [string]$PreviousPort)
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath($TestRoot)
 if(Test-Path -LiteralPath $root){throw 'Use a fresh test directory.'}
@@ -49,6 +49,22 @@ CheckHash $release.upstream
 & $script -Launcher $exe -Mode Port
 CheckHash $release.port
 Write-Host 'PASS released port without backup -> upstream -> port.'
+if ($PreviousPort) {
+    $dir=Join-Path $root 'previous release'
+    [void][IO.Directory]::CreateDirectory($dir)
+    $exe=Join-Path $dir 'GTAVXR.exe'
+    foreach ($first in 'Upstream','Port') {
+        Copy-Item -LiteralPath $PreviousPort -Destination $exe -Force
+        & $script -Launcher $exe -Mode $first -UpstreamSource $Upstream
+        if ($first -eq 'Port') {CheckHash $release.port} else {CheckHash $release.upstream}
+        & $script -Launcher $exe -Mode Port
+        CheckHash $release.port
+        & $script -Launcher $exe -Mode Upstream
+        CheckHash $release.upstream
+        [IO.File]::Delete((Join-Path $dir 'GTAVXR.upstream-1.0.5.exe.bak'))
+    }
+    Write-Host 'PASS previous public port can upgrade or restore first, including without a backup.'
+}
 if ($DevelopmentLauncher) {
     $dir=Join-Path $root 'starting development'
     [void][IO.Directory]::CreateDirectory($dir)

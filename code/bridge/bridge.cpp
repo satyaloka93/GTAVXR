@@ -188,7 +188,11 @@ extern "C" int GX_CALL GtavxrSetPanelPlacements3(void*h,const GxPanelPlacements*
 // knows this module by name. An older script sends only 0..2.
 extern "C" int GX_CALL GtavxrPsvr2SetCrouch1(int state) noexcept {
     const int crouch=state&3;native_xr::crouchState=crouch<=2?crouch:0;native_xr::scriptVehicle=(state>>2)&3;
-    native_xr::crouchReportMs=GetTickCount64();return 0;
+    const auto now=GetTickCount64();
+    const bool foot=(state&16)!=0;
+    native_xr::stealthOnFoot=foot;
+    native_xr::crouchReportMs=now;
+    return native_xr::takeStealthControls(state,now);
 }
 // Companion script sample. Copy the complete tick while the script owns its buffer.
 extern "C" int GX_CALL GtavxrPsvr2SetBikeGrips3(int vehicle,uint32_t model,const float* points,const float* arms) noexcept {
@@ -228,6 +232,13 @@ extern "C" int GX_CALL GtavxrPsvr2BikeBodyEye1(int vehicle,int measuring,float* 
     if(!vehicle || !eye || !revision || !held)return -1;
     const auto r=current_bike_report();
     *revision=bodyRevision.load(); *held=int(bodyHeld.load());
+    // New riders receive weapon ownership separately from fit/eye validity.
+    const bool weaponAware=(measuring&4)!=0;
+    measuring&=~4;
+    if(r.vehicle==vehicle && bikeAimVehicle.load()==vehicle && GetTickCount64()-r.tick<=150){
+        if(!weaponAware)return -2;
+        *held=(*held&1)|4;
+    }
     if(!seatSeated.load() || r.vehicle!=vehicle || !r.mount || GetTickCount64()-r.tick>150 ||
        !bodyAuto.load())return -1;
     fittingRiderMount=r.mount;
@@ -274,6 +285,26 @@ extern "C" int GX_CALL GtavxrBikeSkinAnchor1(unsigned model,unsigned rider,int c
     a={clip,xyz[0],xyz[1],xyz[2]};
     return gx_bike_settings::saveAnchor(model,rider,&a) ? clip : -1;
 }
+// Bicycle angles share the per-model fit slot so the trainer clears them together.
+extern "C" int GX_CALL GtavxrBikeCycleFit1(unsigned model,unsigned rider,int save,int* angles) noexcept {
+    if(!model || !rider || !angles)return 0;
+    const auto dir=gx_bike_settings::directory();
+    if(dir.empty())return 0;
+    const auto section=gx_bike_settings::section(model),path=dir+L"\\bike.ini";
+    wchar_t line[96],extra;unsigned owner=0;int torso=0,neck=0;
+    if(!save){
+        if(gx_bike_settings::ridingClip(model,rider)!=0 ||
+           !GetPrivateProfileStringW(section.c_str(),L"FixedRider1",L"",line,96,path.c_str()) ||
+           swscanf_s(line,L"cycle1 %u %d %d %lc",&owner,&torso,&neck,&extra,1u)!=3 ||
+           owner!=rider || torso< -45 || torso>45 || neck< -45 || neck>45)return 0;
+        angles[0]=torso;angles[1]=neck;return 1;
+    }
+    if(angles[0]< -45 || angles[0]>45 || angles[1]< -45 || angles[1]>45 ||
+       (!CreateDirectoryW(dir.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS))return 0;
+    swprintf_s(line,L"cycle1 %u %d %d",rider,angles[0],angles[1]);
+    return WritePrivateProfileStringW(section.c_str(),L"FixedRider1",line,path.c_str()) &&
+           gx_bike_settings::saveRidingClip(model,rider,0);
+}
 extern "C" int GX_CALL GtavxrBikeApproach1(int vehicle,float* xyz) noexcept {
     using namespace native_xr;
     std::lock_guard<std::mutex> lock(approachMutex);
@@ -281,6 +312,59 @@ extern "C" int GX_CALL GtavxrBikeApproach1(int vehicle,float* xyz) noexcept {
     approachReaderVehicle=vehicle;approachReadTick=GetTickCount64();
     std::copy_n(barApproach.delta,6,xyz);
     return int(barApproach.mask&3);
+}
+extern "C" void GX_CALL GtavxrDrivingEngine1(int vehicle,int radio,float rpm,float throttle) noexcept {
+    using namespace native_xr;
+    std::lock_guard<std::mutex> lock(motorMutex);
+    auto tick=GetTickCount64();
+    if(vehicle!=motor.vehicle)motor={};
+    motor.vehicle=vehicle;motor.tick=tick;motor.radio=radio!=0;
+    if(motor.radio)motor.lastRadio=tick;
+    motor.rpm=rpm;motor.throttle=throttle;
+}
+extern "C" void GX_CALL GtavxrPictureContext1(const char* context) noexcept {
+    std::lock_guard<std::mutex> lock(native_xr::carPictureMutex);
+    auto& sample=native_xr::pictureContext;
+    strncpy_s(sample.text,context ? context : "player=unavailable",_TRUNCATE);
+    sample.tick=GetTickCount64();
+}
+extern "C" void GX_CALL GtavxrCarPictureSample1(int car,int driveBy,float left,float right) noexcept {
+    std::lock_guard<std::mutex> lock(native_xr::carPictureMutex);
+    native_xr::carPictureSample={car,driveBy,left,right,GetTickCount64()};
+}
+extern "C" int GX_CALL GtavxrPsvr2DriverFireAim1(int vehicle,float* ray) noexcept {
+    return native_xr::drivebyTarget.claimFire(vehicle,ray,GetTickCount64());
+}
+extern "C" int GX_CALL GtavxrPsvr2BikeFireAim1(int vehicle,float* ray) noexcept {
+    return native_xr::drivebyTarget.claimFire(vehicle,ray,GetTickCount64());
+}
+extern "C" int GX_CALL GtavxrPsvr2DrivebyAim1(int vehicle,float* ray) noexcept {
+    return native_xr::drivebyTarget.read(vehicle,ray,GetTickCount64());
+}
+extern "C" float GX_CALL GtavxrPsvr2BikeDriveStick1(int vehicle) noexcept {
+    return native_xr::drivebyTarget.readStick(vehicle,GetTickCount64());
+}
+extern "C" void GX_CALL GtavxrPsvr2WeaponFeedback1(int family,int mask,int driver) noexcept {
+    native_xr::weaponFeedback(family,mask,driver!=0,GetTickCount64());
+}
+extern "C" int GX_CALL GtavxrPsvr2FireInput1() noexcept {
+    return native_xr::fireInput(GetTickCount64());
+}
+extern "C" int GX_CALL GtavxrCarControl1(int car,float* values,int direct,float travelDegrees) noexcept {
+    return int(native_xr::readCarCommand(car,values,direct!=0,GetTickCount64(),travelDegrees));
+}
+extern "C" int GX_CALL GtavxrCarControl2(int car,float* values,int direct,float travel,int mask,uint64_t tick,const float* palms) noexcept {
+    return native_xr::carPalmCommand(car,values,direct!=0,travel,mask,tick,palms,GetTickCount64());
+}
+extern "C" int GX_CALL GtavxrCarWheel1(int vehicle,int engine,int measured,const float* geometry) noexcept {
+    using namespace native_xr;
+    std::lock_guard<std::mutex> lock(carMutex);
+    if(carReport.vehicle!=vehicle){carReport.travelDegrees=90;carReport.palms={};}
+    carReport.vehicle=vehicle;carReport.engine=engine!=0;carReport.tick=GetTickCount64();
+    carReport.measured=geometry && measured && std::all_of(geometry,geometry+6,[](float v){return std::isfinite(v);});
+    if(carReport.measured)std::copy_n(geometry,6,carReport.geometry);
+    carDriverTick=vehicle ? carReport.tick : 0;
+    return vehicle && measuredWheelVehicle.load()==vehicle;
 }
 extern "C" void GX_CALL GtavxrBikeEngine1(int running) noexcept {
     native_xr::engineRunningTick.store(running ? GetTickCount64() : 0);

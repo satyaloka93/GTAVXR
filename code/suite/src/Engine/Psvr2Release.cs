@@ -17,6 +17,30 @@ namespace GtavxrSuite {
                 typeof(Psvr2Release).Assembly.GetManifestResourceInfo(Prefix + Rider) != null;
         }
 
+        internal static bool ReplacesMod(VersionManifest version, ModManifest mod) {
+            // Place() supplies this exact script path for every fork session.
+            // A package that contributes anything else still needs normal preflight.
+            return mod != null && mod.kind == "script" && String.IsNullOrEmpty(mod.companion) &&
+                (mod.args == null || mod.args.Count == 0) && (mod.files == null || mod.files.Count == 0) &&
+                (mod.asi_files == null || mod.asi_files.Count == 0) && mod.script_files != null &&
+                mod.script_files.Count == 1 && mod.script_files[0] != null &&
+                String.Equals(mod.script_files[0].path, Rider, StringComparison.OrdinalIgnoreCase) && Enabled(version);
+        }
+
+        // Recover an interrupted session created by a launcher that temporarily mapped A to X.
+        internal static void RestoreLegacyJump(SessionRecord session) {
+            string path = session.vr_settings;
+            if (session.settings_mode != "suite" || String.IsNullOrEmpty(path) || !File.Exists(path + ".fork-jump") || !File.Exists(path)) return;
+            string text = File.ReadAllText(path);
+            int map;
+            if (!Int32.TryParse(VrIni.Get(text, "button_map_foot165"), out map) || map < 0 || (map & 15) != 3) return;
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                File.WriteAllText(temp, VrIni.Set(text, "button_map_foot165", (map & ~15).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                File.Replace(temp, path, null);
+            } finally { File.Delete(temp); }
+        }
+
         internal static void Configure(VersionManifest version, StringDictionary variables) {
             if (!Enabled(version)) return;
             variables["CHEEKY_OPENXR_LAYER_DISABLE"] = "1";
@@ -42,14 +66,14 @@ namespace GtavxrSuite {
 
         internal static string Runtime(string stock, VersionManifest version, Blobs blobs) {
             if (!Enabled(version)) return stock;
-            string directory = SafeFs.Under(Path.GetDirectoryName(stock), "psvr2-1.0.5-1");
+            string directory = SafeFs.Under(Path.GetDirectoryName(stock), "psvr2-1.0.5-fork-bike-aim");
             Directory.CreateDirectory(directory);
             foreach (var member in version.runtime) {
                 string destination = SafeFs.Under(directory, member.path);
                 FileRef file = member;
                 string expected = member.sha256;
-                if (member.path == Bridge) expected = "B238E4487F77C5D0A280CCBF8277FD5485264FE2B904CBA36AEE310240F97F96";
-                if (member.path == Trainer) expected = "87F19F826DD2083925C6314DAFC013CEC760AAA09CD7C218626F7D38C77E4D3B";
+                if (member.path == Bridge) expected = "C97F32129785D285ED3BE3C328D907BAD4918960900B5C234D2510FD62F62150";
+                if (member.path == Trainer) expected = "DD9461560FA97615DBF51CBDDD2EFE54C047EE9293A0DD04ACCD37F4B1299987";
                 if (File.Exists(destination) && SafeFs.Hash(destination) == expected) continue;
                 if (member.path == Bridge || member.path == Trainer) file = Extract(blobs, directory, member.path);
                 if (!String.Equals(file.sha256, expected, StringComparison.OrdinalIgnoreCase))

@@ -94,6 +94,20 @@ int wmain(int argc,wchar_t** argv){
                   "engine vibration reached a released hand or lost its gripped stereo channel");
         }
     }
+    using namespace gx_bike;
+    const auto radio=drivingSource(true,true,true);
+    const auto noStation=drivingSource(true,false,true);
+    auto rev=drivingFrame(radio,frame,.35f,.6f,1,2);
+    feed(70,.85f,140,.65f);
+    auto bassHeavy=drivingFrame(radio,frame,.35f,.6f,1,2);
+    check(rev.side[1].amplitude>0 && rev.side[1].amplitude==bassHeavy.side[1].amplitude &&
+          rev.side[1].hz==bassHeavy.side[1].hz && !rev.side[0].amplitude,"radio bass reached hands");
+    check(drivingFrame(radio,frame,.8f,.6f,1,2).side[1].hz>rev.side[1].hz,"RPM did not drive pitch");
+    check(!drivingFrame(radio,frame,.8f,.6f,1,0).side[1].amplitude,"unheld wheel vibrated with radio");
+    check(noStation==DrivingSource::Stereo && drivingFrame(noStation,frame,.8f,.6f,1,1).side[0].hz==frame.side[0].hz,
+          "radio off lost stereo");
+    check(drivingSource(true,false,false)==DrivingSource::Silent && drivingSource(false,true,true)==DrivingSource::Silent,
+          "radio tail or inactive engine leaked bass");
     feed(132,.12f,1500,.3f);
     check(std::abs(frame.side[0].hz-132)<4 && frame.side[1].amplitude==0,"rev or out-of-band rejection failed");
     feed(0,0,0,0);

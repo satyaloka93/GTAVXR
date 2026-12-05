@@ -6,14 +6,14 @@
 
 namespace gx_bike {
 using namespace Microsoft::WRL;
-namespace {
-float hapticGain(){
+float hapticGain(bool driving){
     wchar_t path[MAX_PATH];
     auto n=GetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",path,MAX_PATH);
     if(!n || n>=MAX_PATH)return 1.f;
-    if(!GetPrivateProfileIntW(L"VR",L"driving_rumble",1,path))return 0.f;
+    if(driving && !GetPrivateProfileIntW(L"VR",L"driving_rumble",1,path))return 0.f;
     return std::min(200u,GetPrivateProfileIntW(L"VR",L"haptic_percent",150,path))/150.f;
 }
+namespace {
 struct Event {
     HANDLE value=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     ~Event(){if(value)CloseHandle(value);}

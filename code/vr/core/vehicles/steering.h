@@ -1,5 +1,6 @@
 #pragma once
-#include "../xr/locomotion.h"
+#include "../xr/locomotion_math.h"
+#include <stdint.h>
 namespace gx_wheel
 {
 // Grip angles are measured in the SAME frozen neutral wheel frame as the model.
@@ -7,18 +8,20 @@ namespace gx_wheel
 class Wheel
 {
     bool held[2], sample[2];
-    double previous[2], travel[2], start[2];
+    double previous[2], position, peak;
     uint64_t identity;
 
   public:
-    Wheel() : identity(0)
+    Wheel() : position(0), peak(1), identity(0)
     {
         held[0] = held[1] = sample[0] = sample[1] = false;
-        previous[0] = previous[1] = travel[0] = travel[1] = start[0] = start[1] = 0;
+        previous[0] = previous[1] = 0;
     }
     void reset()
     {
         identity = 0;
+        position = 0;
+        peak = 1;
         held[0] = held[1] = sample[0] = sample[1] = false;
     }
     void suspendSamples()
@@ -59,8 +62,13 @@ class Wheel
             reset();
             identity = vehicle;
         }
-        double sum = 0;
-        unsigned count = 0;
+        if (!held[0] && !held[1])
+        {
+            position = current;
+            peak = 1;
+        }
+        double motion = 0;
+        unsigned validHands = 0, movingSamples = 0;
         for (unsigned h = 0; h < 2; ++h)
         {
             if (!(active & (1u << h)))
@@ -81,24 +89,28 @@ class Wheel
                 sample[h] = false;
                 continue;
             }
-            if (!held[h])
+            if (held[h] && sample[h])
             {
-                previous[h] = angle[h];
-                travel[h] = 0;
-                start[h] = current;
-                held[h] = true;
+                motion -= gx_loco::wrap(angle[h] - previous[h]) / maxRadians;
+                ++movingSamples;
             }
-            if (sample[h])
-                travel[h] += gx_loco::wrap(angle[h] - previous[h]);
+            held[h] = sample[h] = true;
             previous[h] = angle[h];
-            sample[h] = true;
-            // Native car wheel rotation = -normalized steering * maximum angle.
-            sum += start[h] - travel[h] / maxRadians;
-            ++count;
+            ++validHands;
         }
-        if (!count)
+        if (!validHands)
             return false;
-        value = gx_loco::clamp(sum / count, -1, 1);
+        const double last = position;
+        if (movingSamples)
+            position += motion / movingSamples;
+        // Hands can continue past a virtual steering stop. On reversal use
+        // that furthest angle as full lock until the hands cross neutral.
+        // This responds on the first return sample and preserves the center.
+        if ((last < 0) != (position < 0) || position == 0)
+            peak = 1;
+        if (fabs(position) > peak)
+            peak = fabs(position);
+        value = position / peak;
         return true;
     }
     bool gripping(unsigned hand) const

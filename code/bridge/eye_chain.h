@@ -67,6 +67,17 @@ inline uint32_t ParseUpscale(const char* s)
 {
     return Same(s, "quality") ? QUALITY : Same(s, "balanced") ? BALANCED : Same(s, "performance") ? PERFORMANCE : Same(s, "ultra") ? ULTRA : OFF;
 }
+// NVIDIA NGX PerfQualityValue for each launcher SR mode. Off creates no SR feature.
+inline int NgxSrQuality(uint32_t u)
+{
+    switch (u) {
+        case QUALITY: return 2;
+        case BALANCED: return 1;
+        case PERFORMANCE: return 0;
+        case ULTRA: return 3;
+        default: return -1;
+    }
+}
 // DLSS SR scale factors per axis (Quality 1/1.5, Balanced 1/1.724, Performance 1/2, Ultra performance 1/3)
 inline double Ratio(uint32_t u)
 {

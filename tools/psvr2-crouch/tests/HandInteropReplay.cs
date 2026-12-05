@@ -37,6 +37,10 @@ class HandInteropReplay {
                            steer.TransformVector(new Vector3(-.010f,-.016f,-.030f)));
             }
         }
+        FixedViewRider.PublishBars(17,0,1,toPed,l,r,true);
+        if(ReadHandReplay105(new float[6])!=5)throw new Exception("Weapon hand or left grip lost across managed/native boundary");
+        FixedViewRider.PublishBars(17,0,3,toPed,l,r);
+        if(ReadHandReplay105(new float[6])!=3)throw new Exception("Weapon ownership survived holster");
         Console.WriteLine("Managed-to-native XYZ passed for corrected and reference bikes, all latch masks, turned bars and tilted rider frame. Vector3 stride "+Marshal.SizeOf(typeof(Vector3)));
     }
 }

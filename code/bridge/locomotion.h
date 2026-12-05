@@ -2,12 +2,9 @@
 // VS2012-compatible policy shared by native integration and offline controls.
 #include "input.h"
 #include <math.h>
-#include <float.h>
+#include "../vr/core/xr/locomotion_math.h"
 #include <string.h>
 namespace gx_loco {
-inline bool finite(double x){return _finite(x)!=0;}
-inline double clamp(double x,double lo,double hi){return x<lo?lo:(x>hi?hi:x);}
-inline double wrap(double x){const double pi=3.14159265358979323846;return x-2*pi*floor((x+pi)/(2*pi));}
 inline double yaw(const GxPose&p){return atan2(2*(p.qw*p.qy+p.qx*p.qz),1-2*(p.qy*p.qy+p.qx*p.qx));}
 inline double native_yaw(const double*camera){return atan2(camera[8],-camera[9]);}
 inline void apply_yaw_reference(GxPose&reference,const double*camera,double worldOffset){

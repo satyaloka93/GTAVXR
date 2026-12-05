@@ -10,5 +10,5 @@ extern "C" __declspec(dllexport) int ReadHandReplay105(float* xyz) {
         xyz[h*3+1]=hands.bars[h].y;
         xyz[h*3+2]=hands.bars[h].z;
     }
-    return int(hands.held);
+    return int(hands.held) | (hands.weapon ? 4 : 0);
 }

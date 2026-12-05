@@ -5,7 +5,16 @@ void set_menu_appearance(const menyoo_vr::Appearance&s){
  if(memcmp(&s,&menuAppearance,sizeof(s))){menuAppearance=s;overlayUploaded=false;}
 }
 GxOverlay overlayState{};Eye overlayEye;uint32_t overlayRevision=0;bool overlayUploaded=false;
-void set_overlay(const GxOverlay&s){demand(gx_ui::valid(s),"OVERLAY_ABI");overlayState=s;}
+void set_overlay(const GxOverlay&s){
+    demand(gx_ui::valid(s),"OVERLAY_ABI");
+    if(s.visible && !overlayState.visible){
+        // Cancel a pending gameplay flick even if the menu opens and closes between input reads.
+        sprintForward=false;footSprintSample=0;jumpReady=false;footJumpRequest=0;
+        stealthFlick={};
+        stealthRequest=0;
+    }
+    overlayState=s;
+}
 void upload_overlay(){
     if(!overlayState.visible)return;
     if(!overlayEye.swap){

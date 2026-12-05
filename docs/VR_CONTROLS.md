@@ -4,6 +4,8 @@ This guide uses the default **Quest Touch** bindings. **L3** and **R3** mean pre
 
 ## Open the VR menu and recenter
 
+**Quest Touch in the PSVR2 fork.** Touch the left thumbrest and move the right stick to use the D-pad. Lift your left thumb to resume turning. On foot, flick the right stick down to toggle crouch/stealth. With a right-hand weapon drawn while driving, push the left stick forward to accelerate or pedal and pull back to brake when **Stick throttle while aiming** is on. A quick tap of the left Menu button (up to 350 ms) opens Trainer in Story Mode. The shortcut requires the runtime to deliver the left Menu click to GTAVXR.
+
 | Active runtime | Open or close the VR menu | Recenter the view |
 | --- | --- | --- |
 | **SteamVR** (including Steam Link) | Center both sticks, click **L3 + R3** together and release both. With the game window focused, **F9** is the default keyboard alternative. Change it under **Suite → Settings → SteamVR menu key**. | Open the VR menu and select **Recenter**. |
@@ -25,6 +27,7 @@ The two-stick shortcut needs both stick clicks. Start the two presses within abo
 | Open or close the VR menu | Use the [menu shortcut for your runtime](#open-the-vr-menu-and-recenter). **Game Menu** in the VR menu opens the GTA pause menu. |
 | Recenter quickly | See the [runtime shortcuts](#open-the-vr-menu-and-recenter). Outside SteamVR, quick recenter works standing or seated. A menu or phone that takes control during the gesture cancels it. |
 | Navigate a menu | Use a thumbstick to highlight a row or change a value, **A** to select, and **B** to go back. Release the buttons and center the thumbstick when opening the menu. |
+| Sprint on foot (Quest 3 and PSVR2 fork) | Push the left stick past 90% forward. Ease back to 85% to resume normal analog movement. Press **right A** on Quest or **right Cross (×)** on Sense to jump or vault while moving. The same right button confirms in menus. |
 | Move and turn on foot | Use the left thumbstick to move and the right thumbstick to turn. Adjust turning and movement direction under **Movement**. |
 | Context actions | Hold **L3** and press **A** for the primary action or **B** for the secondary action. Follow the in-game prompt for the current situation. |
 | Enter or leave stealth mode | On foot, briefly click **L3** once. Close the phone, weapon wheel, and menus first. |

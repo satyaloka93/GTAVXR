@@ -16,6 +16,7 @@ int vehicle=0;
 Skeleton skel{layout,nullptr,locals.data(),rendered.data(),count};
 int calls=0;
 bool lateAnimation=false;
+int cycleFrame=-1;
 void check(bool value,const char* message) {
     if (!value) { std::fprintf(stderr,"%s\n",message); std::exit(1); }
 }
@@ -29,6 +30,14 @@ uintptr_t animate(void*,unsigned char pass) {
     if (lateAnimation)
         for(int i=1;i<count;++i)
             XMStoreFloat4x4(&rendered[i],affine(stock[i])*XMMatrixRotationZ(.3f)*XMMatrixTranslation(.03f,0,.04f));
+    if(cycleFrame>=0){
+        const float phase=cycleFrame*.20f;
+        float rise=cycleFrame<20 ? 0.f : .18f;
+        for(int i=1;i<count;++i){
+            float pedal=i>=10 && i<=15 ? std::sin(phase+(i>=13 ? XM_PI : 0))*.15f : 0;
+            XMStoreFloat4x4(&rendered[i],affine(stock[i])*XMMatrixTranslation(0,pedal,rise+pedal*.6f));
+        }
+    }
     animated=rendered;
     return 0x1200+pass;
 }
@@ -113,6 +122,13 @@ void testFingerLatches() {
         cache.restore(actor,&sk);
         check(!std::memcmp(initial.data(),palette.data(),sizeof(palette)),"hand edits accumulated across frames");
     }
+    rig.held=1;rig.weapon=true;rig.approachMask=2;rig.approachTick=GetTickCount64();
+    check(applyHands(rig,&sk,cache,&fitted) && rig.measuredMask==1,"drive-by lost left grip");
+    check(length3(pos(1+sideBones)-affine(fitted.targets[6]).r[3])<.0001f,"weapon shoulder lost fit");
+    for(int j=3+sideBones;j<3+sideBones+16;++j)
+        check(same(initial[j],palette[j]),"weapon wrist or fingers overridden during drive-by");
+    cache.restore(actor,&sk);rig.weapon=false;rig.approachMask=0;
+    std::puts("Drive-by preserved the fitted shoulder, left grip and all native weapon hand transforms.");
     // A grip axis intersecting the left palm must end below the knuckles,
     // even when its distance to the finger-circle center looks acceptable.
     rig.held=1;
@@ -142,6 +158,115 @@ void testFingerLatches() {
         cache.restore(actor,&sk);
         check(!std::memcmp(initial.data(),palette.data(),sizeof(palette)),"extended pose leaked after release");
     }
+    // The car pose starts from GTA's animated grasp for each hand. Use the
+    // same late dispatch as the game, including the saved-palette restore.
+    unsigned char vehicleBytes[0x30]{},modelBytes[0x550]{};
+    set(actor,0,table+0);set(actor,0x1468,uint32_t(1u<<30));set(actor,0x1570,vehicleBytes+0);
+    set(vehicleBytes,0x20,modelBytes+0);
+    for(float degrees:{5.f,80.f,360.f,1080.f,3.f,1081.f,NAN}){
+        set(modelBytes,0x54c,degrees);
+        float expected=degrees>=5.f && degrees<=1080.f ? degrees : 0;
+        check(mountedWheelTravel(actor,vehicleBytes,table)==expected,"model steering travel bounds");
+    }
+    set(modelBytes,0x54c,200.f);
+    check(!mountedWheelTravel(actor,drawable,table) && !mountedWheelTravel(actor,vehicleBytes,drawable),
+          "stale mount or unsupported ped accepted");
+    set(vehicleBytes,0x20,reinterpret_cast<void*>(1));
+    check(!mountedWheelTravel(actor,vehicleBytes,table),"unreadable model pointer");
+    check(!CarWheelTravel105(actor,vehicleBytes),"unrecognized host returned retail model data");
+    std::puts("Model-specific wheel travel checked for valid, missing and stale sources.");
+    hands=rig;hands.token=++generation;hands.bike=&vehicle;hands.held=0;
+    handPed=actor;table[13]=reinterpret_cast<void*>(&noFragment);
+    set(actor,0,table+0);set(actor,0x50,drawable+0);set(drawable,0x28,&sk);
+    set(actor,0x1570,&vehicle);set(actor,0x1468,uint32_t(1u<<30));
+    original=+[](void*,unsigned char)->uintptr_t{return 7;};
+    auto left=centre(3),right=centre(3+sideBones);
+    auto pivot=(left+right)*.5f-XMVectorSet(0,0,XMVectorGetX(right-left)*.5f/std::sqrt(3.f),0);
+    auto shaft=XMVectorSet(0,-1,0,0);
+    float ten=XMConvertToRadians(150.f),two=XMConvertToRadians(30.f);
+    auto publish=[&](unsigned mask,float l,float r){
+        check(CarHandsUpdate105(hands.token,mask,XMVectorGetX(pivot),XMVectorGetY(pivot),XMVectorGetZ(pivot),
+                                0,-1,0,0,0,1,l,r)==1,"car clock publish");
+        for(auto& began:hands.gripBegan)began=GetTickCount64()-30;
+    };
+    auto draw=[&](){check(afterMountedPose(actor,0)==7,"car dispatch");};
+    auto untouched=[&](){return std::memcmp(palette.data(),initial.data(),sizeof(palette))==0;};
+    // Observe the actual pre-render palette with the wheel and both palms in ped space.
+    // Use a steering shaft facing the driver. Move only the rendered right hand.
+    const auto savedPivot=pivot;
+    pivot=XMVectorSet(0,.29f,.35f,1);
+    publish(4,0,0);draw();
+    float palms[6]{};uint64_t palmTick=0;
+    check(CarFreePalms105(hands.token,palms,&palmTick)==3 && palmTick && untouched() &&
+          std::abs(palms[0]+.22f)<.0001f && std::abs(palms[3]-.22f)<.0001f &&
+          std::abs(palms[4])+std::abs(palms[5])<.0001f,"free palms did not use wheel-local render geometry");
+    for(int j=3+sideBones;j<=2*sideBones;++j)palette[j]._42-=.30f;
+    draw();
+    check(CarFreePalms105(hands.token,palms,&palmTick)==3 && std::abs(palms[5]-.30f)<.0001f &&
+          std::abs(palms[2])<.0001f,"retreating hand still reported contact at rim");
+    publish(6,0,0);
+    check(CarFreePalms105(hands.token,palms,&palmTick)==1,"held hand could authorize a new pickup");
+    publish(4,0,0);
+    check(CarFreePalms105(hands.token,palms,&palmTick)==1,"release reused the pinned hand");
+    palette=initial;pivot=savedPivot;
+    publish(3,ten,two);draw();
+    check(untouched(),"ten and two altered authored pose");
+    publish(0,0,0);draw();
+    // Move hands to nine and three. Inspect every wrist and finger orientation.
+    publish(3,XM_PI,0);draw();
+    for(int h=0;h<2;++h){
+        int base=1+h*sideBones;
+        auto target=XMMatrixTranslationFromVector(-pivot)*XMMatrixRotationAxis(shaft,h ? -two : two)
+                   *XMMatrixTranslationFromVector(pivot);
+        for(int i=base+2;i<base+sideBones;++i){
+            Matrix expected;XMStoreFloat4x4(&expected,affine(initial[i])*target);
+            check(same(palette[i],expected),"clock misplaced wrist or distorted finger curl");
+        }
+        check(length3(pos(base)-affine(initial[base]).r[3])<.0001f,"car shoulder detached");
+        for(int i=base;i<base+2;++i){
+            auto localChild=XMVector3TransformCoord(affine(initial[i+1]).r[3],XMMatrixInverse(nullptr,affine(initial[i])));
+            check(length3(XMVector3TransformCoord(localChild,affine(palette[i]))-pos(i+1))<.0001f,"car arm split");
+        }
+    }
+    auto nineThree=palette;
+    publish(3,-XM_PI,0);draw();
+    check(!std::memcmp(nineThree.data(),palette.data(),sizeof(palette)),"equivalent clock recaptured while latched");
+    constexpr float revision=.17f;
+    publish(3,XM_PI,revision);draw();auto revised=palette;
+    check(length3(centre(3+sideBones)-XMVector3TransformCoord(right,XMMatrixTranslationFromVector(-pivot)*XMMatrixRotationAxis(shaft,revision-two)*XMMatrixTranslationFromVector(pivot)))<.0001f &&
+          same(revised[3],nineThree[3]) && !same(revised[3+sideBones],nineThree[3+sideBones]),
+          "parked wheel geometry did not refine just the corrected side");
+    publish(3,XM_PI,revision);draw();
+    check(!std::memcmp(revised.data(),palette.data(),sizeof(palette)),"parked geometry correction accumulated");
+    publish(2,0,0);draw();
+    for(int i=1;i<=sideBones;++i)check(same(initial[i],palette[i]),"released car arm still corrected");
+    publish(3,ten,0);draw();
+    for(int i=1;i<=sideBones;++i)check(same(initial[i],palette[i]),"left re-grab failed to adopt new clock");
+    for(int i=1+sideBones;i<n;++i)check(same(nineThree[i],palette[i]),"left re-grab altered right grasp");
+    hands.tick=GetTickCount64()-201;draw();check(untouched(),"stale car publication rendered");
+    publish(3,XM_PI,0);set(actor,0x1570,static_cast<void*>(nullptr));draw();
+    check(untouched(),"wheel reach persisted after leaving car");
+    set(actor,0x1570,&vehicle);
+    // On a re-grab at lock, the current animated hand has already moved.
+    publish(0,0,0);auto rotated=XMMatrixTranslationFromVector(-pivot)*XMMatrixRotationAxis(shaft,-.37f)
+                                *XMMatrixTranslationFromVector(pivot);
+    for(int i=1;i<n;++i)XMStoreFloat4x4(&palette[i],affine(initial[i])*rotated);
+    auto atLock=palette;
+    publish(2,0,two-.37f);draw();
+    check(!std::memcmp(atLock.data(),palette.data(),sizeof(palette)),"turned-wheel re-grab used a neutral authored angle");
+    // GTA changes its authored left grasp after the first entry frame.
+    // Keep the same grip held while the left hand crosses the shaft.
+    publish(0,0,0);palette=initial;
+    auto cross=XMMatrixTranslationFromVector(-pivot)*XMMatrixRotationAxis(shaft,two-ten)
+              *XMMatrixTranslationFromVector(pivot);
+    for(int i=3;i<=sideBones;++i)XMStoreFloat4x4(&palette[i],affine(initial[i])*cross);
+    publish(1,ten,0);draw();
+    check(length3(centre(3)-left)<.001f,"entry placed the left grasp on the right rim");
+    handSaved.restore(actor,&sk);palette=initial;draw();
+    check(untouched(),"settled animation kept a stale entry correction");
+    check(CarHandsUpdate105(hands.token+1,0,0,0,0,0,0,0,0,0,0,0,0)==0,"stale car token");
+    BikeHandsEnd105(hands.token);palette=initial;
+    std::puts("Car wheel clock replay passed for nine/three, ten/two, full-grasp rotation, re-grab and lease expiry.");
     std::puts("Recorded reach deficits passed for approach and latch with connected elbows and wrists.");
     std::puts("Hand replay passed: authored left clearance, displaced right target, tracked wrist and on-foot finger transforms.");
 
@@ -159,6 +284,39 @@ void load(const char* path,Bones& local,Bones& global) {
 
 int main(int argc,char** argv) {
     testFingerLatches();
+    {
+        HandRig rig;rig.spine=1;rig.neck=2;rig.forward={0,1,0};rig.up={0,0,1};
+        rig.leanMode=1;rig.parkedSince=GetTickCount64()-400;
+        XMStoreFloat4x4(&rendered[1],XMMatrixTranslation(0,0,.62f));
+        XMStoreFloat4x4(&rendered[2],XMMatrixTranslation(0,.1f,1.02f));
+        XMMATRIX turn;check(!limitForwardLean(rig,skel,turn) && rig.haveParkedPitch,"measure parked torso");
+        rig.leanMode=2;
+        XMStoreFloat4x4(&rendered[2],XMMatrixTranslation(.05f,.30f,.90f));
+        check(limitForwardLean(rig,skel,turn),"forward tuck ignored");
+        auto fixed=XMVector3TransformCoord(affine(rendered[2]).r[3],turn)-affine(rendered[1]).r[3];
+        check(std::abs(std::atan2(XMVectorGetY(fixed),XMVectorGetZ(fixed))-rig.parkedPitch-.035f)<.0001f &&
+            std::abs(XMVectorGetX(fixed)-.05f)<.0001f,"tuck or side lean changed incorrectly");
+        XMStoreFloat4x4(&rendered[2],XMMatrixTranslation(.05f,0,1.10f));
+        check(!limitForwardLean(rig,skel,turn),"backward lean constrained");
+        rig.leanMode=3;rig.haveCycleReference=false;
+        rig.bars[0]={-.25f,.5f,1};rig.bars[1]={.25f,.5f,1};
+        XMStoreFloat4x4(&rendered[1],XMMatrixTranslation(0,0,.62f));
+        XMStoreFloat4x4(&rendered[2],XMMatrixTranslation(0,.10f,1.02f));
+        check(!limitForwardLean(rig,skel,turn) && rig.haveCycleReference,"first seated bicycle frame lost");
+        rig.leanMode=4;
+        // Equal advances of both joints leave torso pitch exactly unchanged.
+        for(float advance : {.04f,.12f,.17f}){
+            XMStoreFloat4x4(&rendered[1],XMMatrixTranslation(.05f,advance,.70f));
+            XMStoreFloat4x4(&rendered[2],XMMatrixTranslation(.05f,advance+.10f,1.10f));
+            check(limitForwardLean(rig,skel,turn),"pedal stroke with moving hips escaped angle clamp");
+            auto neck=XMVector3TransformCoord(affine(rendered[2]).r[3],turn);
+            auto pivot=affine(rendered[1]).r[3];
+            check(std::abs(XMVectorGetY(neck)-.112f)<.0001f && std::abs(XMVectorGetX(neck)-.05f)<.0001f &&
+                  length3(XMVector3TransformCoord(pivot,turn)-pivot)<.0001f,"bicycle fore/aft cap or lumbar joint moved");
+        }
+        std::puts("PASS bicycle pedal excursion against handlebar reference with unchanged spine pitch");
+        std::puts("PASS extra forward bike lean restrained relative to parked torso; side and rear movement preserved");
+    }
     if (argc==3) {
         Bones fittedLocal;
         load(argv[1],locals,stock); load(argv[2],fittedLocal,expected);
@@ -235,4 +393,28 @@ int main(int argc,char** argv) {
     render(actor,1);check(same(rendered[4],stock[4]) && binding.applications==total,"partial update on singular root");
     BikePoseEnd105(token);
     check(BikePosePublishGrips105(token,targets.data(),0)<0 && calls==110,"released token or original call count");
+    const auto cycle=beginMounted(actor,&vehicle,count,joints);
+    for(float angle:{-.30f,.22f}){
+        for(cycleFrame=0;cycleFrame<40;++cycleFrame){
+            check(BikeCyclePublish105(cycle,0,angle,-.10f,1,0,0,0,.1f,.1f)>=0,"bicycle publish");
+            render(actor,3);
+            for(int i:{0,1,10,11,12,13,14,15})
+                check(!std::memcmp(&animated[i],&rendered[i],sizeof(Matrix)),"bicycle touched native pelvis or crank animation");
+            auto spine=affine(animated[2]).r[3];
+            auto trunk=XMMatrixTranslationFromVector(-spine)*XMMatrixRotationX(angle)*XMMatrixTranslationFromVector(spine);
+            for(int i:{2,4,7}){
+                Matrix wanted;XMStoreFloat4x4(&wanted,affine(animated[i])*trunk);
+                check(same(wanted,rendered[i]),"bicycle torso or shoulders missed live standing pose");
+            }
+            auto neck=affine(animated[3]).r[3];
+            Matrix head;XMStoreFloat4x4(&head,affine(animated[16])*XMMatrixTranslationFromVector(-neck)*
+                XMMatrixRotationX(-.1f)*XMMatrixTranslationFromVector(neck)*trunk);
+            check(same(head,rendered[16]),"head missed live neck pivot");
+            float points[12];check(BikeCycleRead105(cycle,points)==1 && points[8]==rendered[4]._43,"bicycle readback");
+        }
+    }
+    BikePoseEnd105(cycle);
+    render(actor,1);
+    check(!std::memcmp(animated.data(),rendered.data(),sizeof(rendered)),"bicycle pose leaked after release");
+    std::puts("Bicycle parked, pedaling and standing poses preserved the native lower body for both pitch directions.");
 }
