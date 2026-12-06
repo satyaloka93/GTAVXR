@@ -134,39 +134,16 @@ inline void crouch_update(int64_t ns,bool seated){
 // The script writes on the game tick and the bridge reads on the XR thread.
 inline std::atomic<int> bikeAimVehicle{0},bikePhoneVehicle{0};
 // One timestamped game-thread observation. A stopped script or a new mount cannot retain the phone.
-inline std::atomic<uint64_t> bikePhoneReport{0};
+inline std::atomic<uint64_t> bikePhoneReport{0},bikeHostHandset{0};
+inline bool recentPhoneReport(uint64_t report,int vehicle,uint32_t now){
+    return vehicle && uint32_t(vehicle)==uint32_t(report) && now-uint32_t(report>>32)<=150;
+}
 inline void reportBikePhone(int vehicle,uint32_t now){
     bikePhoneReport=vehicle ? (uint64_t(now)<<32)|uint32_t(vehicle) : 0;
 }
 inline bool gameBikePhone(int vehicle,uint32_t now){
-    const uint64_t report=bikePhoneReport.load();
-    return vehicle && uint32_t(vehicle)==uint32_t(report) && now-uint32_t(report>>32)<=150;
+    return recentPhoneReport(bikePhoneReport.load(),vehicle,now);
 }
-// Render poses cross from the XR thread to the game script, in GTA world metres.
-struct BikePhoneScreen {
-    std::mutex mutex;
-    uint64_t tick=0;
-    int owner=0;
-    float coordinates[6]{};
-    void clear(){
-        std::lock_guard<std::mutex> lock(mutex);
-        owner=0;tick=0;
-    }
-    void publish(int bike,const double* wrist,const double* eye,uint64_t now){
-        std::lock_guard<std::mutex> lock(mutex);
-        owner=bike;tick=now;
-        for(unsigned i=0;i<3;++i){coordinates[i]=float(wrist[12+i]);coordinates[3+i]=float(eye[12+i]);}
-    }
-    int read(int bike,float* destination,uint64_t now){
-        std::lock_guard<std::mutex> lock(mutex);
-        if(!bike || bikePhoneVehicle.load()!=bike || !destination)return 0;
-        if(owner!=bike || now-tick>100 ||
-           !std::all_of(coordinates,coordinates+6,[](float v){return std::isfinite(v);}))return 1;
-        std::copy_n(coordinates,6,destination);
-        return 2;
-    }
-};
-inline BikePhoneScreen bikePhoneScreen;
 inline std::atomic<int> requestBikeFace{0},refitBike{0},fitGripVehicle{0};
 inline std::atomic<int> requestBikeContact{0};
 inline std::atomic<uint64_t> bikeContactAfter{0};
@@ -597,7 +574,7 @@ struct Session {
         reset_wheel(0);
         if(gripVehicle && (bikeWeapon.equipped || bikeWeapon.guarding()))requireCarRelease();
         bikeWeapon={};
-        bikeAimVehicle=0;bikePhoneVehicle=0;bikePhoneRelease=false;
+        bikeAimVehicle=0;bikePhoneVehicle=0;bikeHostHandset=0;bikePhoneRelease=false;
         requestBikeFace=0;
         measuringVehicle=0; previousFaceTick=0; forcedFit=false;
         set_bar_held(0,GetTickCount64());
@@ -841,10 +818,10 @@ struct Session {
         }
         const bool gamePhone=gameBikePhone(phoneBike,uint32_t(now));
         const bool hostPhone=phoneBike && gx_support105::phoneOwnsRight(supportPublication,in.sequence);
+        bikeHostHandset=hostPhone ? (uint64_t(uint32_t(now))<<32)|uint32_t(phoneBike) : 0;
         const int phone=(gamePhone || hostPhone) ? phoneBike : 0;
         const int previousPhone=bikePhoneVehicle.exchange(phone);
         if(phone!=previousPhone){
-            bikePhoneScreen.clear();
             if(phone){
                 gripLatch.releaseHand(1);shoulderGrip=false;bikeWeapon={};bikeAimVehicle=0;
                 set_bar_held(barHeld&1,now);
@@ -1607,15 +1584,6 @@ struct Session {
             (shoulderGrip || gx_holster::nearShoulder(pod(shared086::midpoint(pose(f.eyes[0]),pose(f.eyes[1]))),hudGrip[1],1));
         if(wheelPose){out.valid_mask|=2;visual[1]=hudGrip[1];}
         hand_world(f,camera,out,visual);
-        if(phone){
-            if(hudHandMask&2){
-                GxHandTargets head{};
-                head.valid_mask=1;
-                head.local[0]=pod(shared086::midpoint(pose(f.eyes[0]),pose(f.eyes[1])));
-                hand_world(f,camera,head);
-                bikePhoneScreen.publish(phoneBike,out.world[1],head.world[0],GetTickCount64());
-            }else bikePhoneScreen.clear();
-        }
         if(drivebyOwner){
             GxHandTargets aim{};
             aim.valid_mask=actions.locate(space,f.display_time,aim.local,true,2);
@@ -1679,7 +1647,7 @@ struct Session {
         select_driveby(0);
         sprintForward=false;footSprintSample=0;jumpReady=false;footJumpRequest=0;
         stealthFlick={};stealthOnFoot=false;stealthRequest=0;nativeDuckBlockedUntil=0;lastStealthL3=false;
-        bikeAimVehicle=0;bikePhoneVehicle=0;bikePhoneReport=0;bikePhoneRelease=false;
+        bikeAimVehicle=0;bikePhoneVehicle=0;bikeHostHandset=0;bikePhoneReport=0;bikePhoneRelease=false;
         bikeAudio.close();engineRunningTick=0;
         set_bar_held(0,GetTickCount64());
         seatSettingsWatch.reset();

@@ -222,6 +222,15 @@ class BikeBodyReplay
         Console.WriteLine("Car chord, brake, equip, held-trigger, swap and input-loss fire checks passed.");
     }
     static void Main(string[] args){
+        var phone=new BikeHandsetTask();
+        Check(phone.Update(true,true)==BikeHandsetTask.Action.None && !phone.Requested,"preserve native phone");
+        Check(phone.Update(false,true)==BikeHandsetTask.Action.None,"leave independent incoming call alone");
+        Check(phone.Update(true,false)==BikeHandsetTask.Action.Start && phone.Requested,"request driver browsing task");
+        Check(phone.Update(true,false)==BikeHandsetTask.Action.None && phone.Update(true,true)==BikeHandsetTask.Action.None,"single request while opening");
+        Check(phone.Update(false,true)==BikeHandsetTask.Action.Stop && phone.Update(false,true)==BikeHandsetTask.Action.None,"single stow while ending");
+        Check(phone.Update(false,false)==BikeHandsetTask.Action.None && !phone.Requested,"release bike handset");
+        Check(phone.Update(true,false)==BikeHandsetTask.Action.Start,"reopen after stow");
+        Console.WriteLine("Passed bike handset task start, independently owned call, stow and reopen.");
         var sprint=new StickSprint();
         Check(!sprint.Down(false,10) && sprint.Down(true,11) && sprint.Down(true,110) &&
               !sprint.Down(true,111) && !sprint.Down(true,175) && sprint.Down(true,176) &&

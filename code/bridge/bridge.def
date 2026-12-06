@@ -65,4 +65,4 @@ EXPORTS
     GtavxrCarControl2 @64
     GtavxrPhoneDriveStick1 @65
     GtavxrBikePhone1 @66
-    GtavxrBikePhoneScreen1 @67
+    GtavxrBikeHandsetState1 @68

@@ -251,101 +251,72 @@ public class GtavxrPsvr2Crouch : Script
     int reportedPhoneBike;
 
     [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
-    static extern int GtavxrBikePhoneScreen1(int vehicle,[Out] float[] coordinates);
-    readonly float[] phoneCoordinates=new float[6];
-    static readonly string[] phoneMovies={"cellphone_ifruit","cellphone_badger","cellphone_facade","cellphone_prologue"};
-    Scaleform phoneScreen;
-    int screenBike, nextMovieProbe, nextPropCheck;
-    bool nativeHandset;
-    // Native phone models used by the three story characters.
-    static readonly string[] handsetModels={"prop_phone_ing","prop_phone_ing_02","prop_phone_ing_03"};
-    string movieName, screenStatus;
-    bool screenExport=true;
-
-    void ScreenStatus(string value){
-        if(screenStatus==value)return;
-        screenStatus=value;
+    static extern int GtavxrBikeHandsetState1(int vehicle);
+    readonly BikeHandsetTask handset=new BikeHandsetTask();
+    int handsetBike,handsetPed;
+    string handsetStatus;
+    bool handsetExport=true;
+    static bool AnsweredPhone(Ped ped){
+        return Function.Call<bool>(Hash.IS_MOBILE_PHONE_CALL_ONGOING) &&
+            !Function.Call<bool>(Hash.IS_PED_RINGTONE_PLAYING,ped);
+    }
+    void LogHandset(string status){
+        if(status==handsetStatus)return;
+        handsetStatus=status;
         if(String.IsNullOrEmpty(sessionDirectory))return;
-        try { File.AppendAllText(Path.Combine(sessionDirectory,"bike-phone-screen.log"),
-            String.Format(CultureInfo.InvariantCulture,"{0} bike={1} {2} movie={3} wrist=({4:F2},{5:F2},{6:F2}) eye=({7:F2},{8:F2},{9:F2}){10}",
-                Environment.TickCount,screenBike,value,movieName,phoneCoordinates[0],phoneCoordinates[1],phoneCoordinates[2],
-                phoneCoordinates[3],phoneCoordinates[4],phoneCoordinates[5],Environment.NewLine)); }
+        try{File.AppendAllText(Path.Combine(sessionDirectory,"bike-handset.log"),
+            Environment.TickCount+" bike="+handsetBike+" ped="+handsetPed+" "+status+Environment.NewLine);}
         catch(IOException){}
         catch(UnauthorizedAccessException){}
     }
-    void ClosePhoneScreen(){
-        if(screenBike==0)return;
-        ScreenStatus("closed");
-        if(phoneScreen!=null)phoneScreen.Dispose();
-        phoneScreen=null;movieName=null;screenBike=0;
+    void CloseHandset(){
+        if(handsetBike==0)return;
+        if(handset.Requested && Function.Call<bool>(Hash.DOES_ENTITY_EXIST,handsetPed) &&
+           Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,handsetPed))
+            Function.Call(Hash.TASK_USE_MOBILE_PHONE,handsetPed,false,2);
+        LogHandset("closed");
+        handset.Reset();handsetBike=handsetPed=0;
     }
-    bool HasVisibleHandset(Ped ped,Vector3 wrist){
-        if(!Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,ped))return false;
-        foreach(string model in handsetModels){
-            int prop=Function.Call<int>(Hash.GET_CLOSEST_OBJECT_OF_TYPE,wrist.X,wrist.Y,wrist.Z,.16f,
-                Function.Call<int>(Hash.GET_HASH_KEY,model),false,false,false);
-            if(prop!=0 && Function.Call<bool>(Hash.IS_ENTITY_ATTACHED_TO_ENTITY,prop,ped) &&
-               Function.Call<bool>(Hash.IS_ENTITY_VISIBLE,prop) && Function.Call<bool>(Hash.IS_ENTITY_ON_SCREEN,prop))return true;
-        }
-        return false;
-    }
-    void DrawBikePhone(int bike,int now){
-        if(screenBike!=bike)ClosePhoneScreen();
-        if(bike==0 || !screenExport)return;
+    void UpdateHandset(Ped ped,int bike){
+        if(handsetBike!=0 && (bike!=handsetBike || ped==null || ped.Handle!=handsetPed || !ped.IsAlive))CloseHandset();
+        if(bike==0 || !handsetExport || ped==null || !ped.IsAlive)return;
         int state;
-        try{state=GtavxrBikePhoneScreen1(bike,phoneCoordinates);}
-        catch(EntryPointNotFoundException){screenExport=false;return;}
-        if(state==0){ClosePhoneScreen();return;}
-        if(screenBike==0){screenBike=bike;nextMovieProbe=now;nextPropCheck=now;nativeHandset=false;}
-        if(state!=2){ScreenStatus("waiting for tracked wrist");return;}
-        if(Game.IsPaused)return;
-        Vector3 wrist=new Vector3(phoneCoordinates[0],phoneCoordinates[1],phoneCoordinates[2]);
-        if(unchecked(now-nextPropCheck)>=0){
-            nextPropCheck=unchecked(now+250);
-            Ped rider=Game.Player.Character;
-            if(rider==null || !rider.Exists() || Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT,bike,-1,false)!=rider.Handle){
-                ClosePhoneScreen();return;
-            }
-            nativeHandset=HasVisibleHandset(rider,wrist);
+        try{state=GtavxrBikeHandsetState1(bike);}
+        catch(EntryPointNotFoundException){handsetExport=false;return;}
+        if(state<0){handsetExport=false;LogHandset("unsupported native phone state");return;}
+        bool host=(state&1)!=0,created=(state&2)!=0,stowing=(state&4)!=0;
+        if(handsetBike==0 && !host && !created)return;
+        bool wanted=created && !stowing && (host || AnsweredPhone(ped));
+        if(handsetBike==0 && !wanted && !host)return;
+        handsetBike=bike;handsetPed=ped.Handle;
+        bool running=Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,ped);
+        var action=handset.Update(wanted,running);
+        if(action==BikeHandsetTask.Action.Start || action==BikeHandsetTask.Action.Stop){
+            // Mode 2 creates the same secondary browsing task as CTaskPlayerDrive.
+            // GTA's phone script still owns the model, app, navigation and call state.
+            Function.Call(Hash.TASK_USE_MOBILE_PHONE,ped,action==BikeHandsetTask.Action.Start,2);
         }
-        if(nativeHandset){ScreenStatus("native handset at wrist");return;}
-        if(phoneScreen==null){
-            if(unchecked(now-nextMovieProbe)<0)return;
-            nextMovieProbe=unchecked(now+200);
-            Ped ped=Game.Player.Character;
-            if(ped==null || !ped.Exists())return;
-            var model=(PedHash)ped.Model.Hash;
-            int first=model==PedHash.Franklin ? 1 : model==PedHash.Trevor ? 2 : 0;
-            for(int i=0;i<phoneMovies.Length;i++){
-                string name=phoneMovies[(first+i)%phoneMovies.Length];
-                // Share only the movie already streamed by GTA's phone script.
-                if(!Function.Call<bool>((Hash)0x0C1C5D756FB5F337UL,name))continue;
-                phoneScreen=Scaleform.RequestMovie(name);
-                if(phoneScreen!=null){movieName=name;break;}
-            }
-            if(phoneScreen==null){ScreenStatus("waiting for game phone movie");return;}
-        }
-        if(!phoneScreen.IsLoaded){ScreenStatus("loading shared phone movie");return;}
-        Vector3 center=wrist+new Vector3(0,0,.075f);
-        Vector3 eye=new Vector3(phoneCoordinates[3],phoneCoordinates[4],phoneCoordinates[5]);
-        Vector3 forward=center-eye;
-        double horizontal=Math.Sqrt(forward.X*forward.X+forward.Y*forward.Y);
-        const double degrees=180.0/Math.PI;
-        Vector3 rotation=new Vector3((float)(Math.Atan2(forward.Z,horizontal)*degrees),0,
-            (float)(Math.Atan2(-forward.X,forward.Y)*degrees));
-        phoneScreen.Render3D(center,rotation,new Vector3(.085f,.15f,1f));
-        ScreenStatus("world draw submitted");
+        if(wanted || host || running || handset.Requested){
+            // This getter reads the same held-object slot the stock phone task fills.
+            int prop=running ? Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,ped,0) : 0;
+            bool exists=prop!=0 && Function.Call<bool>(Hash.DOES_ENTITY_EXIST,prop);
+            uint model=exists ? Function.Call<uint>(Hash.GET_ENTITY_MODEL,prop) : 0;
+            bool visible=exists && Function.Call<bool>(Hash.IS_ENTITY_VISIBLE,prop);
+            bool attached=exists && Function.Call<bool>(Hash.IS_ENTITY_ATTACHED_TO_ENTITY,prop,ped);
+            LogHandset("host="+host+" created="+created+" stowing="+stowing+" task="+running+
+                " action="+action+" held_model="+model.ToString("X8")+" visible="+visible+" attached="+attached);
+        }else CloseHandset();
     }
-
     static bool PhoneInHand(Ped ped){
         return Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,ped) ||
             Function.Call<bool>(Hash.GET_PED_RESET_FLAG,ped,4) || // UsingMobilePhone
-            (Function.Call<bool>(Hash.IS_MOBILE_PHONE_CALL_ONGOING) &&
-             !Function.Call<bool>(Hash.IS_PED_RINGTONE_PLAYING,ped));
+            AnsweredPhone(ped);
     }
     void ReportBikePhone(int driver,Ped ped){
         if(!bikePhoneExport)return;
-        int phone=driver!=0 && PhoneInHand(ped) ? driver : 0;
+        // Our secondary task must never keep phone ownership alive after the app closes.
+        int phone=driver!=0 && (handset.Requested && handsetBike==driver ?
+            AnsweredPhone(ped) : PhoneInHand(ped)) ? driver : 0;
         if(phone==0 && reportedPhoneBike==0)return;
         try{GtavxrBikePhone1(phone);reportedPhoneBike=phone;}
         catch(EntryPointNotFoundException){bikePhoneExport=false;}
@@ -671,7 +642,7 @@ public class GtavxrPsvr2Crouch : Script
         Interval = 0;
         Tick += OnTick;
         Aborted += delegate {
-            ClosePhoneScreen();
+            CloseHandset();
             recoilClip.Dispose();
             carHands.ReleaseCar();
             bodyPose.Leave();
@@ -897,7 +868,6 @@ public class GtavxrPsvr2Crouch : Script
         if (!bridge) return;
         ApplyFireGuard();
         int now = Environment.TickCount;
-        DrawBikePhone(riding ? lastBike : 0,now);
         if ((riding || reportedCar!=0) && unchecked((uint)(now - lastSampleTime)) < BikeSampleMs)
         {
             if(riding){bodyPose.Apply();rideCallbacks++;}
@@ -970,6 +940,7 @@ public class GtavxrPsvr2Crouch : Script
             bodyPose.Sample(p,driverBike,bikeModel,riderModel,cycleVehicle,markers ? points : null,arms,armBones,now);
             bodyPose.Apply();
         }else bodyPose.Leave();
+        UpdateHandset(p,driverBike);
         ApplyCarControls(p,bridge ? driverCar : 0);
         riding = driverBike != 0 && bridge;
         if (riding)
@@ -981,6 +952,26 @@ public class GtavxrPsvr2Crouch : Script
             maxSampleTicks = Math.Max(maxSampleTicks, elapsed);
         }
         else if (rideSamples != 0) FinishRide();
+    }
+}
+
+// Keep native input ownership separate from the task we insert. GTA may already
+// have its own task, or take several ticks to start or finish a requested one.
+internal sealed class BikeHandsetTask
+{
+    internal enum Action { None,Start,Stop }
+    internal bool Requested {get; private set;}
+    bool stopping;
+    internal void Reset(){Requested=stopping=false;}
+    internal Action Update(bool wanted,bool running){
+        if(wanted){
+            if(stopping && !running)Reset();
+            if(!Requested && !running){Requested=true;return Action.Start;}
+        }else if(Requested){
+            if(!running)Reset();
+            else if(!stopping){stopping=true;return Action.Stop;}
+        }
+        return Action.None;
     }
 }
 

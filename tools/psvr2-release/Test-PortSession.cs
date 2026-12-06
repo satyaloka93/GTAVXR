@@ -56,7 +56,7 @@ class TestPortSession {
             string settings="[VR]\r\nbutton_map_foot165="+(legacy ? "82" : "0")+"\r\n[Graphics]\r\nupscale=1";
             File.WriteAllText(r.vr_settings,settings);
             Call(session,"StageScripts",r,profile,version,mods);
-            Check(r.scripts_placed.Count==1 && SafeFs.Hash(Path.Combine(retail,Rider))=="DD0A50662D8536A7BB1AA790B72630E48FEF38080F12E0BE5992192778A004FF","rider staging");
+            Check(r.scripts_placed.Count==1 && SafeFs.Hash(Path.Combine(retail,Rider))=="01138A9FEBCDC3AA478CFFD62C4BA46EBD4C272B725890491E508EFFDEA07BD5","rider staging");
             ProcessStartInfo launch=null;
             session.Starter=info=>{launch=info;throw new OperationCanceledException("captured");};
             try { Call(session,"Launch",r,profile,version,mods,null); } catch(OperationCanceledException) {}
@@ -73,7 +73,7 @@ class TestPortSession {
             Check(vars["GTAVXR_SCRIPTS_PATH"]==r.scripts_host && File.Exists(Path.Combine(r.scripts_host,"ScriptHookVDotNet3.dll")),"script host session");
             Check(vars["GTAVXR_DLSS_DIR"]==r.dlss_dir && vars["CHEEKY_OPENXR_LAYER_DISABLE"]=="1","launch environment");
             string bridge=vars["GTAVXR_BRIDGE_PATH"], folder=Path.GetDirectoryName(bridge);
-            Check(SafeFs.Hash(bridge)=="D6226030D883CF0B06B90C1DC05EBC291F9AA1108B65DB6262F978C82115D1D2","bridge");
+            Check(SafeFs.Hash(bridge)=="D8118F4A62DF78F19E2B52CC8274509A0EF191B1F3C37CAB295821EEA3A67AF7","bridge");
             Check(SafeFs.Hash(Path.Combine(folder,Trainer))=="DD9461560FA97615DBF51CBDDD2EFE54C047EE9293A0DD04ACCD37F4B1299987","trainer");
             Check(File.Exists(vars["GTAVXR_LOADER_PATH"]) && File.Exists(Path.Combine(folder,"GTAVXRHost.dll")),"runtime companions");
             Check(SafeFs.Hash(Path.Combine(stock,Bridge))=="72BE2E090D0423D2EB446F38868E71A395BB164EEA87F9D75CC4EA15DA0A7517","stock bridge");

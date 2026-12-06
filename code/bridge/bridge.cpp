@@ -348,8 +348,22 @@ extern "C" int GX_CALL GtavxrPsvr2DrivebyAim1(int vehicle,float* ray) noexcept {
 extern "C" float GX_CALL GtavxrPsvr2BikeDriveStick1(int vehicle) noexcept {
     return native_xr::drivebyTarget.readStick(vehicle,GetTickCount64());
 }
-extern "C" int GX_CALL GtavxrBikePhoneScreen1(int vehicle,float* coordinates) noexcept {
-    return native_xr::bikePhoneScreen.read(vehicle,coordinates,GetTickCount64());
+// The car driver checks GTA's phone-created and script-stowing flags before
+// inserting CTaskMobilePhone. Keep these observations independent of the ped task.
+extern "C" int GX_CALL GtavxrBikeHandsetState1(int vehicle) noexcept {
+    using namespace native_xr;
+    if(!vehicle)return 0;
+    const bool host=recentPhoneReport(bikeHostHandset.load(),vehicle,GetTickCount());
+    static const auto base=[]()->const unsigned char*{
+        if(!gx_support105::locate())return nullptr;
+        const auto p=reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
+        const unsigned char closed[]={0xc6,0x05,0x7c,0xb7,0xab,0x02,0x00};
+        const unsigned char stow[]={0x0f,0x95,0x05,0x65,0xbc,0xf5,0x01};
+        return !std::memcmp(p+0x40b173,closed,sizeof(closed)) &&
+               !std::memcmp(p+0xf6db79,stow,sizeof(stow)) ? p : nullptr;
+    }();
+    if(!base)return -1;
+    return (host ? 1 : 0) | (base[0x2ec68f6] ? 2 : 0) | (base[0x2ec97e5] ? 4 : 0);
 }
 extern "C" void GX_CALL GtavxrBikePhone1(int vehicle) noexcept {
     native_xr::reportBikePhone(vehicle,GetTickCount());
