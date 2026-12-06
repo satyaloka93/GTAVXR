@@ -2,6 +2,8 @@
 
 ## 2026-12-06
 
+* Recorded the [missing motorcycle handset](porting/vehicle-grips-and-steering.md) after a successful wrist handoff and the checks for a live world-space phone draw.
+
 * Added the [bike phone wrist and input handoff](porting/vehicle-grips-and-steering.md), including incoming calls and the post-call dismount check.
 
 * Added the [phone and throttle input case](porting/vehicle-grips-and-steering.md) and its headset checks.

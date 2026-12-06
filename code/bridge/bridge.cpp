@@ -348,6 +348,9 @@ extern "C" int GX_CALL GtavxrPsvr2DrivebyAim1(int vehicle,float* ray) noexcept {
 extern "C" float GX_CALL GtavxrPsvr2BikeDriveStick1(int vehicle) noexcept {
     return native_xr::drivebyTarget.readStick(vehicle,GetTickCount64());
 }
+extern "C" int GX_CALL GtavxrBikePhoneScreen1(int vehicle,float* coordinates) noexcept {
+    return native_xr::bikePhoneScreen.read(vehicle,coordinates,GetTickCount64());
+}
 extern "C" void GX_CALL GtavxrBikePhone1(int vehicle) noexcept {
     native_xr::reportBikePhone(vehicle,GetTickCount());
 }

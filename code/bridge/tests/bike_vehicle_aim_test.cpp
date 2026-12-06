@@ -261,9 +261,15 @@ int main(int argc,char** argv) {
     GxPose visual[2]={gx_panel::identity(),xr.barTargets[1]};
     skinVehicle=17;skinLease=GetTickCount64();xr.hudHandMask=3;
     riderFrame.eyes[0]=riderFrame.eyes[1]=gx_panel::identity();
+    xr.hudGrip[1]=phoneHand.local[1];
     xr.route_hand_targets(riderFrame,bikeCamera,phoneHand,visual);
     check(phoneHand.valid_mask==2 && !(skinHandMask&2) && visual[1].x==phoneHand.local[1].x &&
           visual[1].y==phoneHand.local[1].y && std::isfinite(phoneHand.world[1][12]),"fitted bike hid or pinned the phone wrist");
+    float screen[6]{};
+    check(bikePhoneScreen.read(17,screen,GetTickCount64())==2 && screen[0]==float(phoneHand.world[1][12]) &&
+          screen[1]==float(phoneHand.world[1][13]) && screen[2]==float(phoneHand.world[1][14]) &&
+          bikePhoneScreen.read(18,screen,GetTickCount64())==0 &&
+          bikePhoneScreen.read(17,screen,GetTickCount64()+101)==1,"tracked phone screen ownership and freshness");
     skinVehicle=0;
     bikeReport.vehicle=17;bikeReport.tick=GetTickCount64();xr.markerVehicle=0;
     read(.07,0,1,.8f,0);
@@ -271,6 +277,7 @@ int main(int argc,char** argv) {
     xr.markerVehicle=17;bikeReport={};read(.07,0,0,0,0);
     read(.07,1,0,0,0);read(.07,0,0,0,0); // restore the left grip after marker loss
     reportBikePhone(0,GetTickCount());read(.07,0,1,.8f,0);
+    check(bikePhoneScreen.read(17,screen,GetTickCount64())==0,"closed screen retained wrist");
     check(!bikePhoneVehicle && xr.barHeld==1 && !bikeAimVehicle && !bikeTrigger,"held squeeze survived phone close");
     read(.07,0,0,0,0);read(.07,0,1,0,0);check(xr.barHeld==3,"fresh post-call regrip");
     read(.07,0,0,0,0);read(.575,0,1,.8f,0);check(bikeAimVehicle==17,"fresh post-call draw");

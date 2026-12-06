@@ -142,6 +142,31 @@ inline bool gameBikePhone(int vehicle,uint32_t now){
     const uint64_t report=bikePhoneReport.load();
     return vehicle && uint32_t(vehicle)==uint32_t(report) && now-uint32_t(report>>32)<=150;
 }
+// Render poses cross from the XR thread to the game script, in GTA world metres.
+struct BikePhoneScreen {
+    std::mutex mutex;
+    uint64_t tick=0;
+    int owner=0;
+    float coordinates[6]{};
+    void clear(){
+        std::lock_guard<std::mutex> lock(mutex);
+        owner=0;tick=0;
+    }
+    void publish(int bike,const double* wrist,const double* eye,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        owner=bike;tick=now;
+        for(unsigned i=0;i<3;++i){coordinates[i]=float(wrist[12+i]);coordinates[3+i]=float(eye[12+i]);}
+    }
+    int read(int bike,float* destination,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        if(!bike || bikePhoneVehicle.load()!=bike || !destination)return 0;
+        if(owner!=bike || now-tick>100 ||
+           !std::all_of(coordinates,coordinates+6,[](float v){return std::isfinite(v);}))return 1;
+        std::copy_n(coordinates,6,destination);
+        return 2;
+    }
+};
+inline BikePhoneScreen bikePhoneScreen;
 inline std::atomic<int> requestBikeFace{0},refitBike{0},fitGripVehicle{0};
 inline std::atomic<int> requestBikeContact{0};
 inline std::atomic<uint64_t> bikeContactAfter{0};
@@ -819,6 +844,7 @@ struct Session {
         const int phone=(gamePhone || hostPhone) ? phoneBike : 0;
         const int previousPhone=bikePhoneVehicle.exchange(phone);
         if(phone!=previousPhone){
+            bikePhoneScreen.clear();
             if(phone){
                 gripLatch.releaseHand(1);shoulderGrip=false;bikeWeapon={};bikeAimVehicle=0;
                 set_bar_held(barHeld&1,now);
@@ -1569,9 +1595,11 @@ struct Session {
     }
     void route_hand_targets(const GxFrame& f,const double* camera,GxHandTargets& out,GxPose (&visual)[2]){
         const bool aiming=markerVehicle && markerVehicle==bikeAimVehicle.load();
-        const bool phone=markerVehicle && markerVehicle==bikePhoneVehicle.load();
+        const int phoneBike=bikePhoneVehicle.load();
+        const bool phone=phoneBike && !carIdentity && (!markerVehicle || markerVehicle==phoneBike);
         if(phone)out.valid_mask|=hudHandMask&2;
-        if(aiming || phone)visual[1]=out.local[1];
+        if(aiming)visual[1]=out.local[1];
+        if(phone)visual[1]=hudGrip[1];
         if(carDriverTick.load() || carIdentity)locate_car_wheel(f,camera,out);
         // The host checks the physical wrist in its shoulder volume, including
         // bikes whose fitted skeleton normally owns the right hand target.
@@ -1579,6 +1607,15 @@ struct Session {
             (shoulderGrip || gx_holster::nearShoulder(pod(shared086::midpoint(pose(f.eyes[0]),pose(f.eyes[1]))),hudGrip[1],1));
         if(wheelPose){out.valid_mask|=2;visual[1]=hudGrip[1];}
         hand_world(f,camera,out,visual);
+        if(phone){
+            if(hudHandMask&2){
+                GxHandTargets head{};
+                head.valid_mask=1;
+                head.local[0]=pod(shared086::midpoint(pose(f.eyes[0]),pose(f.eyes[1])));
+                hand_world(f,camera,head);
+                bikePhoneScreen.publish(phoneBike,out.world[1],head.world[0],GetTickCount64());
+            }else bikePhoneScreen.clear();
+        }
         if(drivebyOwner){
             GxHandTargets aim{};
             aim.valid_mask=actions.locate(space,f.display_time,aim.local,true,2);
