@@ -132,7 +132,16 @@ inline void crouch_update(int64_t ns,bool seated){
     crouchDrop+=(target-crouchDrop)*(dt>0&&dt<.1?1-std::exp(-dt/.08):1); // ~0.25 s to settle
 }
 // The script writes on the game tick and the bridge reads on the XR thread.
-inline std::atomic<int> bikeAimVehicle{0};
+inline std::atomic<int> bikeAimVehicle{0},bikePhoneVehicle{0};
+// One timestamped game-thread observation. A stopped script or a new mount cannot retain the phone.
+inline std::atomic<uint64_t> bikePhoneReport{0};
+inline void reportBikePhone(int vehicle,uint32_t now){
+    bikePhoneReport=vehicle ? (uint64_t(now)<<32)|uint32_t(vehicle) : 0;
+}
+inline bool gameBikePhone(int vehicle,uint32_t now){
+    const uint64_t report=bikePhoneReport.load();
+    return vehicle && uint32_t(vehicle)==uint32_t(report) && now-uint32_t(report>>32)<=150;
+}
 inline std::atomic<int> requestBikeFace{0},refitBike{0},fitGripVehicle{0};
 inline std::atomic<int> requestBikeContact{0};
 inline std::atomic<uint64_t> bikeContactAfter{0};
@@ -238,11 +247,7 @@ struct DrivebyTarget {
         hostPhone=0;
         if(!stickTick || now<stickTick || now-stickTick>100 || std::abs(stickY)<=.12f)return 2.f;
         // The VR host can own the phone even when GTA suppresses its ped animation.
-        if(!handOwners || !stickSequence)return stickY;
-        gx_support105::Snapshot copy{};SIZE_T bytes=0;
-        hostPhone=ReadProcessMemory(GetCurrentProcess(),handOwners,&copy,sizeof(copy),&bytes) &&
-            bytes==sizeof(copy) && copy.sequence && copy.sequence<=stickSequence &&
-            stickSequence-copy.sequence<=2 && (copy.mask&2) && copy.owners[1]==gx_hand_context::PHONE;
+        hostPhone=gx_support105::phoneOwnsRight(handOwners,stickSequence);
         return stickY;
     }
     std::array<float,6> ray{};
@@ -484,7 +489,7 @@ struct Session {
     uint64_t wheelHandTick[2]{},wheelReleased[2]{};
     int carIdentity=0;
     unsigned exitTriggers=0,fireTriggers=0;
-    bool exitGrip=false;
+    bool exitGrip=false,bikePhoneRelease=false;
     void requireCarRelease(){exitTriggers=3;exitGrip=true;}
     void filterCarRelease(GxInput& in,unsigned triggers,unsigned grips){
         for(unsigned h=0;h<2;++h)if(exitTriggers&(1u<<h)){
@@ -567,7 +572,7 @@ struct Session {
         reset_wheel(0);
         if(gripVehicle && (bikeWeapon.equipped || bikeWeapon.guarding()))requireCarRelease();
         bikeWeapon={};
-        bikeAimVehicle=0;
+        bikeAimVehicle=0;bikePhoneVehicle=0;bikePhoneRelease=false;
         requestBikeFace=0;
         measuringVehicle=0; previousFaceTick=0; forcedFit=false;
         set_bar_held(0,GetTickCount64());
@@ -802,12 +807,39 @@ struct Session {
             if(gripVehicle && (bikeWeapon.equipped || bikeWeapon.guarding()))requireCarRelease();
             bikeWeapon={};
         }
+        // GTA also opens the phone for incoming calls. Track ownership even with
+        // the stick centered and before any grip or weapon gesture is evaluated.
+        int phoneBike=currentBike;
+        if(!phoneBike && seated && !car.vehicle && script_vehicle()==3){
+            const auto report=current_bike_report(); // Some bikes have no handlebar markers.
+            if(now-report.tick<=150)phoneBike=report.vehicle;
+        }
+        const bool gamePhone=gameBikePhone(phoneBike,uint32_t(now));
+        const bool hostPhone=phoneBike && gx_support105::phoneOwnsRight(supportPublication,in.sequence);
+        const int phone=(gamePhone || hostPhone) ? phoneBike : 0;
+        const int previousPhone=bikePhoneVehicle.exchange(phone);
+        if(phone!=previousPhone){
+            if(phone){
+                gripLatch.releaseHand(1);shoulderGrip=false;bikeWeapon={};bikeAimVehicle=0;
+                set_bar_held(barHeld&1,now);
+            }
+            bikePhoneRelease=true;
+            log("BIKE phone hand from="+std::to_string(previousPhone)+" to="+std::to_string(phone)+
+                " game="+std::to_string(gamePhone)+" host="+std::to_string(hostPhone));
+        }
+        if(bikePhoneRelease){
+            // The host drains the phone on neutral analog input. Keep navigation,
+            // throttle and the exit button live. Re-arm on a physical release.
+            if(!phone && (in.active_hands&grips&triggers&2) && in.grip[1]<.15f && in.trigger[1]<.15f)
+                bikePhoneRelease=false;
+            in.grip[1]=in.trigger[1]=0;
+        }
         const bool wheelInput=!overlayState.visible || (shoulderGrip && overlayState.version==2);
         const int driver=seated && wheelInput && !exitGrip ?
             (car.vehicle && carSteering && now<=car.tick+150 ? car.vehicle : currentBike) : 0;
         const bool tracked=(in.active_hands & grips & hudHandMask & 2) && in.head_valid &&
             frame-hudHandFrame<=2 && now-last_pose_tick<=250;
-        const bool atEar=driver && tracked && gx_holster::nearShoulder(in.head,hudGrip[1],1);
+        const bool atEar=!phone && driver && tracked && gx_holster::nearShoulder(in.head,hudGrip[1],1);
         double pickup[2]={rimDistance[0],rimDistance[1]};
         double limit[2]={sideGrip[0] ? .19 : .14,sideGrip[1] ? .19 : .14};
         const bool renderPickup=car.vehicle && usesTrackedWheel() && car.palms.observing;
@@ -1533,8 +1565,13 @@ struct Session {
         hudHandFrame=frame;hudHandMask=out.valid_mask;hudGrip[0]=out.local[0];hudGrip[1]=out.local[1];
         GxPose visual[2]={out.local[0],out.local[1]};
         seat_refresh();locate_bike_grips(out,visual);
+        route_hand_targets(f,camera,out,visual);
+    }
+    void route_hand_targets(const GxFrame& f,const double* camera,GxHandTargets& out,GxPose (&visual)[2]){
         const bool aiming=markerVehicle && markerVehicle==bikeAimVehicle.load();
-        if(aiming)visual[1]=out.local[1];
+        const bool phone=markerVehicle && markerVehicle==bikePhoneVehicle.load();
+        if(phone)out.valid_mask|=hudHandMask&2;
+        if(aiming || phone)visual[1]=out.local[1];
         if(carDriverTick.load() || carIdentity)locate_car_wheel(f,camera,out);
         // The host checks the physical wrist in its shoulder volume, including
         // bikes whose fitted skeleton normally owns the right hand target.
@@ -1552,10 +1589,10 @@ struct Session {
             const auto now=GetTickCount64();
             std::lock_guard<std::mutex> lock(skinHandMutex);
             if(skinVehicle.load()==markerVehicle && now-skinLease<=110){
-                skinHandMask=out.valid_mask&3u;skinHandTick=now;
+                skinHandMask=out.valid_mask&(phone ? 1u : 3u);skinHandTick=now;
                 for(unsigned h=0;h<2;++h)if(skinHandMask&(1u<<h))
                     for(unsigned k=0;k<16;++k)skinHands[16*h+k]=float(out.world[h][k]);
-                out.valid_mask&=(aiming || wheelPose) ? ~1u : ~3u;
+                out.valid_mask&=(aiming || phone || wheelPose) ? ~1u : ~3u;
             }
         }
     }
@@ -1605,7 +1642,7 @@ struct Session {
         select_driveby(0);
         sprintForward=false;footSprintSample=0;jumpReady=false;footJumpRequest=0;
         stealthFlick={};stealthOnFoot=false;stealthRequest=0;nativeDuckBlockedUntil=0;lastStealthL3=false;
-        bikeAimVehicle=0;
+        bikeAimVehicle=0;bikePhoneVehicle=0;bikePhoneReport=0;bikePhoneRelease=false;
         bikeAudio.close();engineRunningTick=0;
         set_bar_held(0,GetTickCount64());
         seatSettingsWatch.reset();

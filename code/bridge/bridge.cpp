@@ -234,7 +234,11 @@ extern "C" int GX_CALL GtavxrPsvr2BikeBodyEye1(int vehicle,int measuring,float* 
     *revision=bodyRevision.load(); *held=int(bodyHeld.load());
     // New riders receive weapon ownership separately from fit/eye validity.
     const bool weaponAware=(measuring&4)!=0;
-    measuring&=~4;
+    const bool phoneAware=(measuring&8)!=0;
+    measuring&=~12;
+    if(phoneAware && r.vehicle==vehicle && bikePhoneVehicle.load()==vehicle && GetTickCount64()-r.tick<=150){
+        *held=(*held&1)|8;
+    }
     if(r.vehicle==vehicle && bikeAimVehicle.load()==vehicle && GetTickCount64()-r.tick<=150){
         if(!weaponAware)return -2;
         *held=(*held&1)|4;
@@ -343,6 +347,9 @@ extern "C" int GX_CALL GtavxrPsvr2DrivebyAim1(int vehicle,float* ray) noexcept {
 }
 extern "C" float GX_CALL GtavxrPsvr2BikeDriveStick1(int vehicle) noexcept {
     return native_xr::drivebyTarget.readStick(vehicle,GetTickCount64());
+}
+extern "C" void GX_CALL GtavxrBikePhone1(int vehicle) noexcept {
+    native_xr::reportBikePhone(vehicle,GetTickCount());
 }
 extern "C" float GX_CALL GtavxrPhoneDriveStick1(int* hostPhone) noexcept {
     return hostPhone ? native_xr::drivebyTarget.readPhoneStick(*hostPhone,GetTickCount64()) : 2.f;

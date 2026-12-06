@@ -245,6 +245,25 @@ public class GtavxrPsvr2Crouch : Script
     static extern float GtavxrPhoneDriveStick1(out int hostPhone);
     bool driveStickExport=true,phoneStickExport=true;
     VehicleType driveVehicleType;
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern void GtavxrBikePhone1(int vehicle);
+    bool bikePhoneExport=true;
+    int reportedPhoneBike;
+
+    static bool PhoneInHand(Ped ped){
+        return Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,ped) ||
+            Function.Call<bool>(Hash.GET_PED_RESET_FLAG,ped,4) || // UsingMobilePhone
+            (Function.Call<bool>(Hash.IS_MOBILE_PHONE_CALL_ONGOING) &&
+             !Function.Call<bool>(Hash.IS_PED_RINGTONE_PLAYING,ped));
+    }
+    void ReportBikePhone(int driver,Ped ped){
+        if(!bikePhoneExport)return;
+        int phone=driver!=0 && PhoneInHand(ped) ? driver : 0;
+        if(phone==0 && reportedPhoneBike==0)return;
+        try{GtavxrBikePhone1(phone);reportedPhoneBike=phone;}
+        catch(EntryPointNotFoundException){bikePhoneExport=false;}
+    }
+
     void ApplyPhoneStick(){
         if(!phoneStickExport || classifiedVehicle==0)return;
         int hostPhone;
@@ -256,8 +275,7 @@ public class GtavxrPsvr2Crouch : Script
         if(ped==null || !ped.Exists() || !ped.IsAlive)return;
         int vehicle=Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN,ped,false);
         if(vehicle!=classifiedVehicle || Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT,vehicle,-1,false)!=ped.Handle)return;
-        if(hostPhone!=0 || Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,ped) ||
-           Function.Call<bool>(Hash.GET_PED_RESET_FLAG,ped,4)) // UsingMobilePhone
+        if(hostPhone!=0 || PhoneInHand(ped) || Function.Call<bool>(Hash.IS_PED_RINGTONE_PLAYING,ped))
             WriteDriverStick(vehicle,y,"phone");
     }
     int driveLogVehicle,driveLogTime,driveLogCount;
@@ -571,7 +589,7 @@ public class GtavxrPsvr2Crouch : Script
             bodyPose.Leave();
             poseTrace.Close();
             FinishRide();
-            if (bridge){ReportMotor(0);ReportWheel(0);ReportGrips(0, 0, Environment.TickCount);}
+            if (bridge){ReportBikePhone(0,null);ReportMotor(0);ReportWheel(0);ReportGrips(0, 0, Environment.TickCount);}
         };
     }
 
@@ -856,6 +874,7 @@ public class GtavxrPsvr2Crouch : Script
             Function.Call(Hash.SET_PED_STEALTH_MOVEMENT,p,(state&3)!=1,"DEFAULT_ACTION");
         ApplyFootMovement(p,state,stealthControls,now);
         if (bridge){ReportMotor(driverCar!=0 ? driverCar : driverBike);ReportWheel(driverCar,p);SamplePicture(vehicle,driverCar,p);}
+        if (bridge) ReportBikePhone(driverBike,p);
         if (bridge) ReportGrips(driverBike, driverBike != 0 ? p.Handle : 0, now);
         if (bridge && gripExport && riderExport && driverBike!=0){
             bool markers=gripBones[0]>=0 && gripBones[1]>=0 && gripBones[0]!=gripBones[1];
@@ -1424,28 +1443,29 @@ internal sealed class BikeBodyPose
             else if(phase==Phase.Riding)measuring=3;
             if(bicycle && phase==Phase.Riding && storedAnchor)measuring=2;
             if(driveBy && !hasFitEye)measuring=3;
-            int state=GtavxrPsvr2BikeBodyEye1(vehicle,measuring|4,eye,out serial,out held);
-            bool weapon=(held&4)!=0 || Function.Call<bool>(Hash.IS_PED_DOING_DRIVEBY,ped.Handle) ||
+            int state=GtavxrPsvr2BikeBodyEye1(vehicle,measuring|4|8,eye,out serial,out held);
+            bool phone=(held&8)!=0;
+            bool nativeRightHand=phone || (held&4)!=0 || Function.Call<bool>(Hash.IS_PED_DOING_DRIVEBY,ped.Handle) ||
                 Function.Call<bool>(Hash.IS_PLAYER_FREE_AIMING,Game.Player.Handle);
-            held&=weapon ? 1 : 3;
+            held&=nativeRightHand ? 1 : 3;
             if(ped.IsDead){
                 skin.LeaveHands(true);End();revision=-1;return;
             }
             if(bars==null){
-                skin.UpdateHands(ped,bike,bikeModel,armBones,0,Vector3.Zero,Vector3.Zero,Log,0,weapon);
+                skin.UpdateHands(ped,bike,bikeModel,armBones,0,Vector3.Zero,Vector3.Zero,Log,0,nativeRightHand);
                 End();revision=-1;return;
             }
             Vector3 barL=Point(bars,0),barR=Point(bars,3);
-            bool rest=parked && !weapon;
+            bool rest=parked && !nativeRightHand;
             if(rest && bicycle)
                 rest=!Function.Call<bool>(Hash.IS_DISABLED_CONTROL_PRESSED,0,(int)Control.VehiclePushbikePedal) &&
                      !Function.Call<bool>(Hash.IS_DISABLED_CONTROL_PRESSED,0,(int)Control.VehiclePushbikeSprint);
             int leanMode=state<0 ? 0 : bicycle ? (rest ? 3 : 4) : (rest ? 1 : 2);
-            float gripMiss=skin.UpdateHands(ped,bike,bikeModel,armBones,held,barL,barR,Log,leanMode,weapon);
+            float gripMiss=skin.UpdateHands(ped,bike,bikeModel,armBones,held,barL,barR,Log,leanMode,nativeRightHand);
             if(state<0 || (!bicycle && dictionary==null)){End();revision=-1;return;}
             if(revision!=serial){Reset(now);revision=serial;}
             skin.Bars(held,barL,barR);
-            if(weapon){
+            if(nativeRightHand){
                 if(!driveBy){
                     resumeClip=playing;
                     if(playing){
@@ -1454,7 +1474,7 @@ internal sealed class BikeBodyPose
                     }
                     targetMask&=1;
                     anchorSince=bothSince=contactSince=stableAt=0;
-                    Log("Drive-by started. Retaining rider fit; native weapon wrist and fingers.");
+                    Log(phone ? "Phone active. Native wrist and fingers." : "Drive-by started. Native wrist and fingers.");
                 }
                 // A clip-only fit can lose its posture when GTA starts the weapon task.
                 // Anchor it to the last accepted riding eye while the upper-body clip yields.
@@ -1477,7 +1497,7 @@ internal sealed class BikeBodyPose
                 }
                 checkedAt=started=now;
                 driveBy=resumeClip=temporaryAimFit=false;
-                Log("Drive-by ended. Riding pose resumed.");
+                Log("Native right-hand use ended. Riding pose resumed.");
             }
             if(bicycle){
                 SampleBicycle(now,state,parked,gripMiss,lengths,barL,barR);

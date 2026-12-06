@@ -30,6 +30,14 @@ inline const Snapshot* locate(){
     return reinterpret_cast<const Snapshot*>(base+0x2b3ae40);
 }
 
+inline bool phoneOwnsRight(const Snapshot* published,uint64_t sequence){
+    if(!published || !sequence)return false;
+    Snapshot copy{};SIZE_T bytes=0;
+    return ReadProcessMemory(GetCurrentProcess(),published,&copy,sizeof(copy),&bytes) &&
+        bytes==sizeof(copy) && copy.sequence && copy.sequence<=sequence &&
+        sequence-copy.sequence<=2 && (copy.mask&2) && copy.owners[1]==gx_hand_context::PHONE;
+}
+
 inline int heldHand(const Snapshot& s,const GxInput& in,unsigned triggers,unsigned grips){
     if(!in.sequence || in.sequence<s.sequence || in.sequence-s.sequence>2 || s.mask!=3 ||
        (in.active_hands&3)!=3)return -1;

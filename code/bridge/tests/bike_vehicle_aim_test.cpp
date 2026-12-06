@@ -245,6 +245,44 @@ int main(int argc,char** argv) {
     read(.07,0,0,0,0);
     check(read(.07,0,1,.9f,0)==0 && xr.barHeld==3 && bikeTrigger==.9f,"bike bar priority");
     read(.07,0,0,0,0);
+    // Both hands latched. An answered call can arrive without a takeout button
+    // or stick movement. Start with a right-hand squeeze still physically held.
+    xr.actions.psvr2=!quest;xr.actions.questSystem=quest;
+    reportBikePhone(17,GetTickCount());
+    check(!gameBikePhone(18,GetTickCount()) && !gameBikePhone(17,GetTickCount()+200),"stale or unrelated phone owner");
+    GxInput phoneInput{};phoneInput.sequence=77;phoneInput.active_hands=3;phoneInput.head_valid=1;
+    phoneInput.grip[1]=1;phoneInput.trigger[1]=.9f;phoneInput.buttons=GX_B|GX_Y;
+    phoneInput.stick[1][0]=.8f;
+    xr.finish_input(phoneInput);
+    check(bikePhoneVehicle==17 && xr.barHeld==1 && !phoneInput.grip[1] && !phoneInput.trigger[1] &&
+          !xr.drivebyOwner && phoneInput.buttons==(GX_B|GX_Y) && phoneInput.stick[1][0]==.8f,
+          "answered call lost left grip, navigation or exit, or retained virtual R1");
+    GxHandTargets phoneHand{};phoneHand.local[1]=gx_bike::point(.32,1.11,-.4);
+    GxPose visual[2]={gx_panel::identity(),xr.barTargets[1]};
+    skinVehicle=17;skinLease=GetTickCount64();xr.hudHandMask=3;
+    riderFrame.eyes[0]=riderFrame.eyes[1]=gx_panel::identity();
+    xr.route_hand_targets(riderFrame,bikeCamera,phoneHand,visual);
+    check(phoneHand.valid_mask==2 && !(skinHandMask&2) && visual[1].x==phoneHand.local[1].x &&
+          visual[1].y==phoneHand.local[1].y && std::isfinite(phoneHand.world[1][12]),"fitted bike hid or pinned the phone wrist");
+    skinVehicle=0;
+    bikeReport.vehicle=17;bikeReport.tick=GetTickCount64();xr.markerVehicle=0;
+    read(.07,0,1,.8f,0);
+    check(bikePhoneVehicle==17 && !bikeTrigger,"missing grip geometry dropped the phone");
+    xr.markerVehicle=17;bikeReport={};read(.07,0,0,0,0);
+    read(.07,1,0,0,0);read(.07,0,0,0,0); // restore the left grip after marker loss
+    reportBikePhone(0,GetTickCount());read(.07,0,1,.8f,0);
+    check(!bikePhoneVehicle && xr.barHeld==1 && !bikeAimVehicle && !bikeTrigger,"held squeeze survived phone close");
+    read(.07,0,0,0,0);read(.07,0,1,0,0);check(xr.barHeld==3,"fresh post-call regrip");
+    read(.07,0,0,0,0);read(.575,0,1,.8f,0);check(bikeAimVehicle==17,"fresh post-call draw");
+    gx_support105::Snapshot browsingPhone{};
+    browsingPhone.sequence=77;browsingPhone.mask=3;browsingPhone.owners[1]=gx_hand_context::PHONE;
+    xr.supportPublication=&browsingPhone;
+    phoneInput.grip[1]=0;phoneInput.trigger[1]=0;phoneInput.buttons=GX_RCLICK;xr.finish_input(phoneInput);
+    check(bikePhoneVehicle==17 && !bikeAimVehicle && !xr.drivebyOwner && !phoneInput.grip[1],"manual phone failed to release gun");
+    browsingPhone.owners[1]=gx_hand_context::FREE;phoneInput.buttons=GX_Y;xr.finish_input(phoneInput);
+    check(!bikePhoneVehicle && phoneInput.buttons==GX_Y && !xr.bikePhoneRelease,"stowed phone kept exit or right hand");
+    xr.supportPublication=nullptr;
+    std::puts("PASS bike incoming call and manual phone, fitted wrist, neutral release, re-grip, draw and exit input");
     xr.bikeChord=false;
     check(read(.591,0,1,.8f,1)==1 && !bikeTrigger && bikeAimVehicle==17 && xr.barHeld==1,"bike hold draw fired");
     check(read(.07,0,1,0,0)==1 && read(.07,0,1,.8f,1)==1 && bikeTrigger==.8f,"held bike aim and fresh trigger");
