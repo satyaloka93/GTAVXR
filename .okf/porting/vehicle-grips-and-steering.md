@@ -3,7 +3,7 @@ type: case-study
 title: Grabbing and steering a vehicle
 description: Measuring pickup at the visible palm, deriving continuous steering from tracked hands, and handing controls back safely.
 tags: [vr, porting, driving, openxr, haptics]
-timestamp: '2026-12-05'
+timestamp: '2026-12-06'
 ---
 
 # Grabbing and steering a vehicle
@@ -43,6 +43,7 @@ For a headset check use the same vehicle. Inspect the pickup receipt for the ren
 | Failure | Ownership rule | Transition to replay |
 | --- | --- | --- |
 | Grip near the wheel draws a weapon; equipping fires immediately | Resolve rim contact first. An off-wheel grip and trigger chord can equip. Consume the chord and require release before a fresh firing pull. | Hold throttle, grip, draw, release, fire deliberately, exit with the trigger held, equip on foot. |
+| Opening the phone removes throttle | Read left-stick Y independently of weapon ownership. Confirm the driver’s seat and either the host’s current right-hand phone owner or GTA’s mobile phone task or flag. Apply the same vehicle-specific pedals as armed driving. | Browse with the right stick while varying forward and backward pressure with the left. Stow the phone, change seats and repeat with each controller profile. |
 | Grip by the ear is swallowed by driving | Route a fresh squeeze at the ear through the native selection gesture. Keep its stick and release available through confirmation. | Open while holstered and while armed, move the hand away, select, then resume steering. |
 | A jump binding breaks menu confirmation | Preserve the normal confirm button. Issue jump as an on-foot gameplay action. Re-arm after a held confirm returns to gameplay. | Confirm in the game menu and trainer, close while holding, release, then jump. |
 | Engine buzz persists in a free hand; radio bass feels like road vibration | Gate output by the current contact mask for each hand. If stereo audio includes music, use engine telemetry while the radio plays. Trigger weapon pulses from a confirmed shot and the firing/support hand state. | With distinct left and right signals, cycle through neither, left, both, right and neither. Test radio on/off and one- and two-handed firing. |

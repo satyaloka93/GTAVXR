@@ -358,6 +358,28 @@ int main(int argc,char** argv) {
     frame(0,0);
     check(!drivebyTarget.read(21,aimRay,1242) && drivebyTarget.readStick(21,GetTickCount64())==2.f,"holster retained aim or throttle");
     check(!fireInput(GetTickCount64()+130),"stale fire permission");
+    gx_support105::Snapshot phone{};
+    phone.sequence=50;phone.mask=3;phone.owners[1]=gx_hand_context::PHONE;
+    xr.supportPublication=&phone;
+    GxInput browsing{};browsing.sequence=51;browsing.active_hands=3;
+    browsing.stick[0][1]=.8f;browsing.stick[1][0]=.75f;
+    int hostPhone=0;
+    auto phoneStick=[&](){xr.finish_input(browsing);return drivebyTarget.readPhoneStick(hostPhone,GetTickCount64());};
+    check(phoneStick()==.8f && hostPhone && browsing.stick[1][0]==.75f && !xr.drivebyOwner,
+          "phone throttle required a weapon or consumed navigation");
+    browsing.stick[0][1]=-.7f;
+    check(phoneStick()==-.7f && hostPhone && drivebyTarget.readStick(21,GetTickCount64())==2.f,"phone brake or weapon isolation");
+    phone.owners[1]=gx_hand_context::FREE;
+    check(phoneStick()==-.7f && !hostPhone,"closed phone retained ownership");
+    phone.owners[1]=gx_hand_context::PHONE;browsing.sequence=54;
+    check(phoneStick()==-.7f && !hostPhone,"stale hand ownership reused");
+    check(drivebyTarget.readPhoneStick(hostPhone,GetTickCount64()+150)==2.f,"stale left stick reused");
+    xr.driveStickEnabled=false;check(phoneStick()==2.f,"setting disabled");xr.driveStickEnabled=true;
+    xr.actions.stickActive=2;check(phoneStick()==2.f,"inactive left stick");xr.actions.stickActive=3;
+    xr.panel=true;check(phoneStick()==2.f,"UI consumed stick");xr.panel=false;
+    xr.state=XR_SESSION_STATE_VISIBLE;check(phoneStick()==2.f,"lost focus kept throttle");xr.state=XR_SESSION_STATE_FOCUSED;
+    xr.supportPublication=nullptr;
+    std::puts("PASS phone throttle, brake, navigation, close, focus and settings");
     xr.actions.psvr2=!quest;
     float trigger=0;
     for(unsigned side=0;side<2;++side){

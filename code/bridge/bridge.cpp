@@ -344,6 +344,9 @@ extern "C" int GX_CALL GtavxrPsvr2DrivebyAim1(int vehicle,float* ray) noexcept {
 extern "C" float GX_CALL GtavxrPsvr2BikeDriveStick1(int vehicle) noexcept {
     return native_xr::drivebyTarget.readStick(vehicle,GetTickCount64());
 }
+extern "C" float GX_CALL GtavxrPhoneDriveStick1(int* hostPhone) noexcept {
+    return hostPhone ? native_xr::drivebyTarget.readPhoneStick(*hostPhone,GetTickCount64()) : 2.f;
+}
 extern "C" void GX_CALL GtavxrPsvr2WeaponFeedback1(int family,int mask,int driver) noexcept {
     native_xr::weaponFeedback(family,mask,driver!=0,GetTickCount64());
 }

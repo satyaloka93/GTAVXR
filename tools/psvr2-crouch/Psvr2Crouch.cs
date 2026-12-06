@@ -241,31 +241,54 @@ public class GtavxrPsvr2Crouch : Script
 
     [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
     static extern float GtavxrPsvr2BikeDriveStick1(int vehicle);
-    bool driveStickExport=true;
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern float GtavxrPhoneDriveStick1(out int hostPhone);
+    bool driveStickExport=true,phoneStickExport=true;
+    VehicleType driveVehicleType;
+    void ApplyPhoneStick(){
+        if(!phoneStickExport || classifiedVehicle==0)return;
+        int hostPhone;
+        float y;
+        try{y=GtavxrPhoneDriveStick1(out hostPhone);}
+        catch(EntryPointNotFoundException){phoneStickExport=false;return;}
+        if(y==2f || Game.IsPaused)return;
+        Ped ped=Game.Player.Character;
+        if(ped==null || !ped.Exists() || !ped.IsAlive)return;
+        int vehicle=Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN,ped,false);
+        if(vehicle!=classifiedVehicle || Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT,vehicle,-1,false)!=ped.Handle)return;
+        if(hostPhone!=0 || Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,ped) ||
+           Function.Call<bool>(Hash.GET_PED_RESET_FLAG,ped,4)) // UsingMobilePhone
+            WriteDriverStick(vehicle,y,"phone");
+    }
     int driveLogVehicle,driveLogTime,driveLogCount;
+    string driveLogSource;
 
     void ApplyDriverStick(int vehicle){
         if(!driveStickExport || vehicle!=classifiedVehicle || (!carVehicle && vehicle!=lastBike))return;
         float y;
         try{y=GtavxrPsvr2BikeDriveStick1(vehicle);}
         catch(EntryPointNotFoundException){driveStickExport=false;return;}
+        WriteDriverStick(vehicle,y,"weapon");
+    }
+
+    void WriteDriverStick(int vehicle,float y,string source){
         Control control;float amount;
-        if(DriverShotTrigger.DriveControl(y,cycleVehicle,out control,out amount) &&
+        if(DriverShotTrigger.DriveControl(y,driveVehicleType,out control,out amount) &&
            Function.Call<bool>(Hash.IS_PLAYER_CONTROL_ON,Game.Player.Handle) && !Game.IsPaused)
         {
             Function.Call(Hash.SET_CONTROL_VALUE_NEXT_FRAME,0,(int)control,amount);
             // Sample during the first few pushes in each vehicle. GTA's pad
             // readback and speed distinguish input delivery from wheel spin.
             int now=Game.GameTime;
-            if(driveLogVehicle!=vehicle){driveLogVehicle=vehicle;driveLogCount=0;}
+            if(driveLogVehicle!=vehicle || driveLogSource!=source){driveLogVehicle=vehicle;driveLogSource=source;driveLogCount=0;}
             if(driveLogCount<5 && (driveLogCount==0 || unchecked((uint)(now-driveLogTime))>=1000) &&
                !String.IsNullOrEmpty(sessionDirectory)){
                 ++driveLogCount;driveLogTime=now;
                 float pad=Function.Call<float>(Hash.GET_CONTROL_NORMAL,0,(int)control);
                 float speed=Function.Call<float>(Hash.GET_ENTITY_SPEED,vehicle);
                 string line=String.Format(CultureInfo.InvariantCulture,
-                    "{0} vehicle={1} type={2} left_y={3:F2} control={4} requested={5:F2} pad_now={6:F2} speed_mps={7:F2}",
-                    now,vehicle,cycleVehicle ? "cycle" : carVehicle ? "car" : "motorbike",y,control,amount,pad,speed);
+                    "{0} vehicle={1} type={2} left_y={3:F2} control={4} requested={5:F2} pad_now={6:F2} speed_mps={7:F2} source={8}",
+                    now,vehicle,driveVehicleType,y,control,amount,pad,speed,source);
                 try{File.AppendAllText(Path.Combine(sessionDirectory,"driver-stick.log"),line+Environment.NewLine);}
                 catch(IOException){} catch(UnauthorizedAccessException){}
             }
@@ -360,6 +383,7 @@ public class GtavxrPsvr2Crouch : Script
         catch (EntryPointNotFoundException) { fireInputExport = false; return; }
         catch (DllNotFoundException) { fireInputExport = false; return; }
 
+        if((input&28)!=28)ApplyPhoneStick();
         ApplyDrivebyAim(input);
         ObserveWeaponFeedback(input);
         bool block = fireGuard.ObserveFrame(input);
@@ -785,6 +809,8 @@ public class GtavxrPsvr2Crouch : Script
                 vehicle = Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN,p,false);
                 if(vehicle!=classifiedVehicle){
                     classifiedVehicle=vehicle;
+                    Vehicle current=p.CurrentVehicle;
+                    driveVehicleType=current!=null ? current.Type : VehicleType.None;
                     carVehicle=vehicle!=0 && Function.Call<bool>(Hash.IS_THIS_MODEL_A_CAR,Function.Call<uint>(Hash.GET_ENTITY_MODEL,vehicle));
                     cycleVehicle=vehicle!=0 && Function.Call<int>(Hash.GET_VEHICLE_CLASS,vehicle)==13;
                 }
@@ -898,10 +924,18 @@ internal sealed class StickSprint
 
 internal sealed class DriverShotTrigger
 {
-    internal static bool DriveControl(float y,bool bicycle,out Control control,out float amount)
+    internal static bool DriveControl(float y,VehicleType type,out Control control,out float amount)
     {
-        control=y>=0 ? (bicycle ? Control.VehiclePushbikePedal : Control.VehicleAccelerate) :
-                       (bicycle ? Control.VehiclePushbikeRearBrake : Control.VehicleBrake);
+        switch(type){
+            case VehicleType.Bicycle:
+                control=y>=0 ? Control.VehiclePushbikePedal : Control.VehiclePushbikeRearBrake;break;
+            case VehicleType.Plane: case VehicleType.Helicopter: case VehicleType.Blimp: case VehicleType.Autogyro:
+                control=y>=0 ? Control.VehicleFlyThrottleUp : Control.VehicleFlyThrottleDown;break;
+            case VehicleType.Submarine:
+                control=y>=0 ? Control.VehicleSubThrottleUp : Control.VehicleSubThrottleDown;break;
+            default:
+                control=y>=0 ? Control.VehicleAccelerate : Control.VehicleBrake;break;
+        }
         amount=(Math.Abs(y)-.12f)/.88f;
         return Math.Abs(y)<=1f && amount>0f;
     }

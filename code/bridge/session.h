@@ -214,18 +214,35 @@ struct DrivebyTarget {
     int vehicle=0;
     uint64_t tick=0, fireClaim=0;
     bool consumingTrigger=false;
+    // Raw left Y is shared by phone and armed driving. Only weapon reads require
+    // the equipped vehicle. The phone reader verifies the driver's seat in GTA.
+    uint64_t stickSequence=0;
+    const gx_support105::Snapshot* handOwners=nullptr;
     float stickY=0;
     uint64_t stickTick=0;
     // GTA reads left Y itself for armed driver throttle. Publish a copy for
     // the rider's pedal controls without consuming the host's input.
-    void publishStick(int id,float value,uint64_t now){
+    void publishStick(bool eligible,float value,uint64_t now,uint64_t sequence,const gx_support105::Snapshot* owners){
         std::lock_guard<std::mutex> lock(mutex);
-        if(!id || id!=vehicle || !std::isfinite(value)){stickTick=0;return;}
+        if(!eligible || !std::isfinite(value)){stickTick=0;return;}
+        stickSequence=sequence;handOwners=owners;
         stickTick=now;stickY=std::clamp(value,-1.f,1.f);
     }
     float readStick(int id,uint64_t now){
         std::lock_guard<std::mutex> lock(mutex);
         if(!id || id!=vehicle || !stickTick || now<stickTick || now-stickTick>100)return 2.f;
+        return stickY;
+    }
+    float readPhoneStick(int& hostPhone,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        hostPhone=0;
+        if(!stickTick || now<stickTick || now-stickTick>100 || std::abs(stickY)<=.12f)return 2.f;
+        // The VR host can own the phone even when GTA suppresses its ped animation.
+        if(!handOwners || !stickSequence)return stickY;
+        gx_support105::Snapshot copy{};SIZE_T bytes=0;
+        hostPhone=ReadProcessMemory(GetCurrentProcess(),handOwners,&copy,sizeof(copy),&bytes) &&
+            bytes==sizeof(copy) && copy.sequence && copy.sequence<=stickSequence &&
+            stickSequence-copy.sequence<=2 && (copy.mask&2) && copy.owners[1]==gx_hand_context::PHONE;
         return stickY;
     }
     std::array<float,6> ray{};
@@ -1388,15 +1405,13 @@ struct Session {
             }
         }
         select_driveby((fire&16) ? (car.vehicle ? car.vehicle : gripVehicle) : 0);
-        if(drivebyOwner){
-            if(hapticNow>=driveStickSettingCheck){
-                wchar_t ini[MAX_PATH];const DWORD len=GetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",ini,MAX_PATH);
-                driveStickEnabled=!len || len>=MAX_PATH || GetPrivateProfileIntW(L"VR",L"vehicle_stick_drive165",1,ini)!=0;
-                driveStickSettingCheck=hapticNow+1000;
-            }
-            const bool route=driveStickEnabled && !overlayState.visible && (actions.stickActive&1);
-            drivebyTarget.publishStick(route ? drivebyOwner : 0,out.stick[0][1],hapticNow);
+        const bool stickInput=focused && !panel && !cheekyMenuOpen && !overlayState.visible && (actions.stickActive&1);
+        if(stickInput && hapticNow>=driveStickSettingCheck && (drivebyOwner || std::abs(out.stick[0][1])>.12f)){
+            wchar_t ini[MAX_PATH];const DWORD len=GetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",ini,MAX_PATH);
+            driveStickEnabled=!len || len>=MAX_PATH || GetPrivateProfileIntW(L"VR",L"vehicle_stick_drive165",1,ini)!=0;
+            driveStickSettingCheck=hapticNow+1000;
         }
+        drivebyTarget.publishStick(stickInput && driveStickEnabled,out.stick[0][1],hapticNow,out.sequence,supportPublication);
         // Preserve the physical trigger sample for the rider script before
         // removing it from the camera-directed vehicle attack in the game host.
         if(drivebyOwner && drivebyTarget.consumeTrigger(drivebyOwner,hapticNow))

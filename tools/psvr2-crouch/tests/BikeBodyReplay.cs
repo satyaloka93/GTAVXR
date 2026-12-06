@@ -255,12 +255,16 @@ class BikeBodyReplay
               WeaponShotFeedback.GripHand(.07f,.08f)==2,"both triggers use actual grip or overlapping right grip");
         Console.WriteLine("Passed shot evidence, right and left recoil, automatic fire, reload, swap and driving.");
         GTA.Control drive;float amount;
-        Check(DriverShotTrigger.DriveControl(1,true,out drive,out amount) && drive==GTA.Control.VehiclePushbikePedal && amount==1 &&
-              DriverShotTrigger.DriveControl(-1,true,out drive,out amount) && drive==GTA.Control.VehiclePushbikeRearBrake &&
-              DriverShotTrigger.DriveControl(.56f,false,out drive,out amount) && drive==GTA.Control.VehicleAccelerate && Math.Abs(amount-.5f)<.001f &&
-              DriverShotTrigger.DriveControl(-1,false,out drive,out amount) && drive==GTA.Control.VehicleBrake &&
-              !DriverShotTrigger.DriveControl(.1f,true,out drive,out amount) &&
-              !DriverShotTrigger.DriveControl(2,true,out drive,out amount),"equipped bike pedal, throttle, brake and neutral");
+        Check(DriverShotTrigger.DriveControl(1,GTA.VehicleType.Bicycle,out drive,out amount) && drive==GTA.Control.VehiclePushbikePedal && amount==1 &&
+              DriverShotTrigger.DriveControl(-1,GTA.VehicleType.Bicycle,out drive,out amount) && drive==GTA.Control.VehiclePushbikeRearBrake &&
+              DriverShotTrigger.DriveControl(.56f,GTA.VehicleType.Automobile,out drive,out amount) && drive==GTA.Control.VehicleAccelerate && Math.Abs(amount-.5f)<.001f &&
+              DriverShotTrigger.DriveControl(-1,GTA.VehicleType.Automobile,out drive,out amount) && drive==GTA.Control.VehicleBrake &&
+              DriverShotTrigger.DriveControl(1,GTA.VehicleType.Motorcycle,out drive,out amount) && drive==GTA.Control.VehicleAccelerate &&
+              DriverShotTrigger.DriveControl(1,GTA.VehicleType.Boat,out drive,out amount) && drive==GTA.Control.VehicleAccelerate &&
+              DriverShotTrigger.DriveControl(-1,GTA.VehicleType.Helicopter,out drive,out amount) && drive==GTA.Control.VehicleFlyThrottleDown &&
+              DriverShotTrigger.DriveControl(1,GTA.VehicleType.Submarine,out drive,out amount) && drive==GTA.Control.VehicleSubThrottleUp &&
+              !DriverShotTrigger.DriveControl(.1f,GTA.VehicleType.Bicycle,out drive,out amount) &&
+              !DriverShotTrigger.DriveControl(2,GTA.VehicleType.Bicycle,out drive,out amount),"equipped bike pedal, throttle, brake and neutral");
         WeaponFire();
         Bicycle(false);Bicycle(true);
         if(args.Length>1)SingleSeat(args[1]);

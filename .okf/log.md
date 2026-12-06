@@ -1,5 +1,9 @@
 # Update log
 
+## 2026-12-06
+
+* Added the [phone and throttle input case](porting/vehicle-grips-and-steering.md) and its headset checks.
+
 ## 2026-12-05
 
 * Recorded the follow-up headset result for the PSVR2.4 wheel correction.
