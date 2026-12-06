@@ -56,7 +56,7 @@ class TestPortSession {
             string settings="[VR]\r\nbutton_map_foot165="+(legacy ? "82" : "0")+"\r\n[Graphics]\r\nupscale=1";
             File.WriteAllText(r.vr_settings,settings);
             Call(session,"StageScripts",r,profile,version,mods);
-            Check(r.scripts_placed.Count==1 && SafeFs.Hash(Path.Combine(retail,Rider))=="01138A9FEBCDC3AA478CFFD62C4BA46EBD4C272B725890491E508EFFDEA07BD5","rider staging");
+            Check(r.scripts_placed.Count==1 && SafeFs.Hash(Path.Combine(retail,Rider))=="C64C3A88BFCED13F239CEC2D9FFC9313384BF52762727FECDB567E70EEE5B163","rider staging");
             ProcessStartInfo launch=null;
             session.Starter=info=>{launch=info;throw new OperationCanceledException("captured");};
             try { Call(session,"Launch",r,profile,version,mods,null); } catch(OperationCanceledException) {}

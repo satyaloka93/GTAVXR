@@ -41,6 +41,7 @@ function Read-Mode {
     # Both published PSVR2.1 and PSVR2.2 packages produced the same launcher.
     if ($hash -eq 'EF65014ADF53DAE2ECD62364832D422654D5F03CF8F32BF944F392F2B1E04A09') { return 'PSVR2.1/.2' }
     if ($hash -eq '8AFC0975F11ADC88008A95579069CE9E2B301AB2D0BAA50801B3DFF92CDAEDFB') { return 'PSVR2.3' }
+    if ($hash -eq '22BF921C2A98B03B772AE8870FA9ACE231CF9F4B746952F741CCC4F55471D46A') { return 'PSVR2.4' }
     if ($hash -eq $developmentHash) { return 'Development' }
     throw "Unrecognized launcher at $Launcher ($hash). Select upstream 1.0.5, the PSVR2 release or its supported development launcher."
 }

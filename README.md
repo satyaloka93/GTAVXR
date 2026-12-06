@@ -10,7 +10,7 @@ Play GTA V Legacy Story Mode in VR with native stereoscopic rendering, six-degre
 
 ## PSVR2 fork for GTAVXR 1.0.5
 
-Use the Windows switcher to try the driving update on PSVR2 Sense or Quest 3 with your existing Suite profile. It adds toggle grips, motorcycle and bicycle rider fit, per-hand engine feedback, and drive-by aiming with left-stick throttle. The same switcher restores upstream. [Download the PSVR2 release](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.4) · [Install and ride](docs/PSVR2.md)
+Use the Windows switcher to try the driving update on PSVR2 Sense or Quest 3 with your existing Suite profile. It adds toggle grips, motorcycle and bicycle rider fit, per-hand engine feedback, and left-stick throttle while aiming or using the phone. The phone appears in the tracked hand on motorcycles and bicycles. The same switcher restores upstream. [Download the PSVR2 release](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.5) · [Install and ride](docs/PSVR2.md)
 
 For mod developers, the field guide covers seated body IK, wheel pickup, steering, and how to verify the rendered result. [VR porting field guide](.okf/porting/index.md)
 

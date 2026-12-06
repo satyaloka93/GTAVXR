@@ -1,5 +1,11 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.5
+
+- The native phone appears in the tracked right hand while riding a motorcycle or bicycle. Stowing it releases the hand for riding controls.
+- With **Stick throttle while aiming** enabled, the left stick accelerates or brakes during phone use in cars and on motorcycles. On bicycles, forward pedals and back applies the rear brake while the right stick navigates the phone. Incoming calls use the same driving input.
+- Bicycle pedaling with the phone open was verified on PSVR2 Sense and Quest 3 Touch. The Windows switcher supports direct upgrades from PSVR2.1 through PSVR2.4. [Release notes and installation](docs/releases/PSVR2.5.md)
+
 ## 1.0.5-psvr2.4
 
 - PSVR2 Sense car grips now use the rendered palm to select the contact point on supported wheels. Reach for nine and three or ten and two to choose the grip.

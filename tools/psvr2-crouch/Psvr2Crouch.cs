@@ -277,6 +277,21 @@ public class GtavxrPsvr2Crouch : Script
         LogHandset("closed");
         handset.Reset();handsetBike=handsetPed=0;
     }
+    const int DisableCellphoneAnimations = 198;
+
+    void AllowBikePhoneAnimation()
+    {
+        if (handsetBike == 0 || !handsetExport) return;
+        // The stock motorcycle task reapplies this reset flag every game frame.
+        // The 40 ms rider geometry sample cannot keep the phone task animating.
+        if ((GtavxrBikeHandsetState1(handsetBike) & 6) != 2) return;
+        Ped ped = Game.Player.Character;
+        if (ped == null || ped.Handle != handsetPed || !ped.Exists() || !ped.IsAlive ||
+            Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN, ped, false) != handsetBike ||
+            Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT, handsetBike, -1, false) != handsetPed ||
+            !Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK, ped)) return;
+        Function.Call(Hash.SET_PED_RESET_FLAG, ped, DisableCellphoneAnimations, false);
+    }
     void UpdateHandset(Ped ped,int bike){
         if(handsetBike!=0 && (bike!=handsetBike || ped==null || ped.Handle!=handsetPed || !ped.IsAlive))CloseHandset();
         if(bike==0 || !handsetExport || ped==null || !ped.IsAlive)return;
@@ -352,7 +367,12 @@ public class GtavxrPsvr2Crouch : Script
         if(DriverShotTrigger.DriveControl(y,driveVehicleType,out control,out amount) &&
            Function.Call<bool>(Hash.IS_PLAYER_CONTROL_ON,Game.Player.Handle) && !Game.IsPaused)
         {
-            Function.Call(Hash.SET_CONTROL_VALUE_NEXT_FRAME,0,(int)control,amount);
+            bool bicyclePhone = driveVehicleType == VehicleType.Bicycle && source == "phone";
+            // Phone navigation can mask the bicycle action even with a full stick request.
+            // GTA resets control overrides each frame. Restore only the requested pedal or brake.
+            if (bicyclePhone)
+                Function.Call(Hash.ENABLE_CONTROL_ACTION, 0, (int)control, true);
+            bool accepted = Function.Call<bool>(Hash.SET_CONTROL_VALUE_NEXT_FRAME,0,(int)control,amount);
             // Sample during the first few pushes in each vehicle. GTA's pad
             // readback and speed distinguish input delivery from wheel spin.
             int now=Game.GameTime;
@@ -365,6 +385,11 @@ public class GtavxrPsvr2Crouch : Script
                 string line=String.Format(CultureInfo.InvariantCulture,
                     "{0} vehicle={1} type={2} left_y={3:F2} control={4} requested={5:F2} pad_now={6:F2} speed_mps={7:F2} source={8}",
                     now,vehicle,driveVehicleType,y,control,amount,pad,speed,source);
+                if (bicyclePhone) {
+                    bool enabled = Function.Call<bool>(Hash.IS_CONTROL_ENABLED,0,(int)control);
+                    float raw = Function.Call<float>(Hash.GET_DISABLED_CONTROL_NORMAL,0,(int)control);
+                    line += String.Format(CultureInfo.InvariantCulture," enabled={0} accepted={1} raw_pad={2:F2}",enabled,accepted,raw);
+                }
                 try{File.AppendAllText(Path.Combine(sessionDirectory,"driver-stick.log"),line+Environment.NewLine);}
                 catch(IOException){} catch(UnauthorizedAccessException){}
             }
@@ -870,7 +895,7 @@ public class GtavxrPsvr2Crouch : Script
         int now = Environment.TickCount;
         if ((riding || reportedCar!=0) && unchecked((uint)(now - lastSampleTime)) < BikeSampleMs)
         {
-            if(riding){bodyPose.Apply();rideCallbacks++;}
+            if(riding){bodyPose.Apply();AllowBikePhoneAnimation();rideCallbacks++;}
             else ApplyCarControls(Game.Player.Character,reportedCar);
             return;
         }
@@ -941,6 +966,7 @@ public class GtavxrPsvr2Crouch : Script
             bodyPose.Apply();
         }else bodyPose.Leave();
         UpdateHandset(p,driverBike);
+        AllowBikePhoneAnimation();
         ApplyCarControls(p,bridge ? driverCar : 0);
         riding = driverBike != 0 && bridge;
         if (riding)

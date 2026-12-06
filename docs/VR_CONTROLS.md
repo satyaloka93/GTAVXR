@@ -4,7 +4,7 @@ This guide uses the default **Quest Touch** bindings. **L3** and **R3** mean pre
 
 ## Open the VR menu and recenter
 
-**Quest Touch in the PSVR2 fork.** Touch the left thumbrest and move the right stick to use the D-pad. Lift your left thumb to resume turning. On foot, flick the right stick down to toggle crouch/stealth. With a right-hand weapon drawn while driving, push the left stick forward to accelerate or pedal and pull back to brake when **Stick throttle while aiming** is on. A quick tap of the left Menu button (up to 350 ms) opens Trainer in Story Mode. The shortcut requires the runtime to deliver the left Menu click to GTAVXR.
+**Quest Touch in the PSVR2 fork.** Touch the left thumbrest and move the right stick to use the D-pad. Lift your left thumb to resume turning. On foot, flick the right stick down to toggle crouch/stealth. While driving with a right-hand weapon or the phone, push the left stick forward to accelerate or pedal and pull back to brake when **Stick throttle while aiming** is on. A quick tap of the left Menu button (up to 350 ms) opens Trainer in Story Mode. The shortcut requires the runtime to deliver the left Menu click to GTAVXR.
 
 | Active runtime | Open or close the VR menu | Recenter the view |
 | --- | --- | --- |
