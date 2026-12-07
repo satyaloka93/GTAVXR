@@ -19,7 +19,93 @@ struct HapticTestRuntime {
     static XrResult XRAPI_PTR stop(XrSession,const XrHapticActionInfo* info){
         ++stops[info->subactionPath-1];return XR_SUCCESS;
     }
+    inline static double scopeYaw=0;
+    inline static bool scopeDrop=false;
+    static XrResult XRAPI_PTR trackedPose(XrSession,const XrActionStateGetInfo*,XrActionStatePose* state){
+        state->isActive=XR_TRUE;return XR_SUCCESS;
+    }
+    static XrResult XRAPI_PTR scopeLocate(XrSpace space,XrSpace,XrTime,XrSpaceLocation* l){
+        bool aim=uintptr_t(space)>2;
+        const double degrees=scopeYaw+(aim ? 13. : 0.);
+        double half=degrees*.008726646259971648;
+        l->locationFlags=scopeDrop ? 0 : XR_SPACE_LOCATION_POSITION_VALID_BIT|XR_SPACE_LOCATION_ORIENTATION_VALID_BIT|
+                                         XR_SPACE_LOCATION_POSITION_TRACKED_BIT|XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+        l->pose.orientation={0,float(std::sin(half)),0,float(std::cos(half))};
+        double angle=scopeYaw*.01745329252;
+        l->pose.position={float(.1+(aim ? .04*std::cos(angle):0)),1.f,float(-.3-(aim ? .04*std::sin(angle):0))};
+        return XR_SUCCESS;
+    }
+    static void scopeReplay(){
+        for(int hz:{72,90,120}){
+            double jitter[2]{};
+            for(unsigned tight:{0u,1u}){
+                gx_scope_steady::Hand hand;
+                double inputEnergy=0,outputEnergy=0;
+                for(int i=0;i<=2*hz;++i){
+                    double angle=.0035*std::sin(2*3.141592653589793*8*i/hz);
+                    GxPose raw{0,0,0,0,std::sin(angle*.5),0,std::cos(angle*.5)};
+                    hand.sample(raw,int64_t(i+1)*1000000000/hz,tight);
+                    if(i>hz){inputEnergy+=angle*angle;outputEnergy+=std::pow(2*std::atan2(hand.steady.qy,hand.steady.qw),2);}
+                }
+                jitter[tight]=std::sqrt(outputEnergy/inputEnergy);
+            }
+            for(double zoom:{0.,1.}){
+                gx_scope_steady::Hand hand;
+                gx_scope_steady::SupportLine line;
+                GxPose main{};main.qw=1;
+                double hold=0,supportHold=0;
+                for(int i=0;i<=3*hz;++i){
+                    double sweep=std::clamp(double(i)/hz,0.,1.)-std::clamp(double(i-2*hz)/hz,0.,1.);
+                    double rad=sweep*.10471975512;
+                    auto raw=main;raw.qy=std::sin(rad/2);raw.qw=std::cos(rad/2);
+                    hand.sample(raw,1000000000LL*(i+1)/hz,zoom);
+                    auto front=main;front.x=.5*std::sin(rad);front.z=-.5*std::cos(rad);
+                    line.apply(0,main,front,zoom);
+                    double yaw=2*std::atan2(hand.steady.qy,hand.steady.qw)*57.2957795;
+                    double across=std::atan2(front.x,-front.z)*57.2957795;
+                    if(i==2*hz){hold=yaw;supportHold=across;}
+                    if(i==3*hz)::check(std::abs(yaw)<.6 && std::abs(across)<.01,"return sweep changed the scope origin");
+                }
+                double expected=6*(1-.58*zoom);
+                ::check(std::abs(hold-expected)<.02 && std::abs(supportHold-expected)<.02,"scope returned to full travel while held");
+                std::printf("SCOPE %d Hz %.0f%% zoom: 6 deg sweep and hold, grip %.2f deg, two-hand line %.2f deg\n",hz,zoom*100,hold,supportHold);
+            }
+            ::check(jitter[1]<.3 && jitter[1]<jitter[0],"scope tremor or zoom response");
+            std::printf("SCOPE replay %d Hz, residual 8 Hz tremor wide %.1f%% tight %.1f%%\n",hz,100*jitter[0],100*jitter[1]);
+        }
+        Session s;s.begun=s.visible=s.anchored=true;s.state=XR_SESSION_STATE_FOCUSED;s.space=(XrSpace)10;
+        auto& a=s.actions;a.synced=true;a.poseState=trackedPose;a.locateSpace=scopeLocate;
+        for(unsigned h=0;h<2;++h){a.gripSpaces[h]=(XrSpace)(uintptr_t)(1+h);a.aimSpaces[h]=(XrSpace)(uintptr_t)(3+h);}
+        const double camera[]={1.,0,0,0, 0,0,1.,0, 0,-1.,0,0, 0,0,0,1.};
+        GxFrame f{};f.size=sizeof(f);f.reference.qw=f.eyes[0].qw=f.eyes[1].qw=1;
+        GxHandTargets grip{},aim{};grip.size=aim.size=sizeof(grip);grip.version=aim.version=1;
+        auto sample=[&](int id,double yaw,bool active,bool firstAim){
+            f.id=s.frame=id;f.generation=s.generation=id+10;
+            s.timing.predictedDisplayTime=f.display_time=id*11111111LL;
+            scopeYaw=yaw;
+            if(firstAim)s.locate_aim(f,camera,aim);
+            s.locate_hands(f,camera,grip);
+            if(!firstAim)s.locate_aim(f,camera,aim);
+            s.note_scope_frame(true,active?3:0,32,f.display_time);
+        };
+        sample(1,0,true,false);sample(2,0,true,true);sample(3,.25,true,false);
+        ::check(grip.local[1].qy>0 && grip.local[1].qy<.001,"native scope grip not filtered");
+        for(bool firstAim:{true,false}){
+            sample(int(f.id)+1,-.25,true,firstAim);
+            const auto& g=grip.local[1];const auto& p=aim.local[1];
+            double yaw=2*std::atan2(g.qy,g.qw),aimYaw=2*std::atan2(p.qy,p.qw);
+            ::check(std::abs(aimYaw-yaw-13*.01745329252)<1e-6 &&
+                    std::abs(p.z-g.z+.04*std::sin(yaw))<1e-6,"aim/grip calibration shifted");
+        }
+        sample(6,30,true,true);
+        ::check(std::abs(grip.local[1].qy-std::sin(15*.01745329252))<1e-6,"scope delayed intentional sweep");
+        scopeDrop=true;sample(7,30,true,true);scopeDrop=false;sample(8,30.3,true,false);
+        ::check(std::abs(grip.local[1].qy-std::sin(15.15*.01745329252))<1e-6,"scope retained tracking loss");
+        sample(9,30,false,false);sample(10,30.2,false,true);
+        ::check(std::abs(grip.local[1].qy-std::sin(15.1*.01745329252))<1e-6,"scope remained active on exit");
+    }
     static void run(){
+        try{scopeReplay();}catch(const std::exception& e){::check(false,e.what());}
         Session xr;
         auto& a=xr.actions;
         a.synced=true;a.activeMask=a.triggerActive=3;
@@ -89,6 +175,100 @@ struct HapticTestRuntime {
         ::check(gx_support105::heldHand(pub,in,3,3)<0,"stale support replayed");
         weaponFeedback(0,0,false,now);
 
+        for(bool quest:{false,true})for(bool gripSupport:{false,true})for(bool l3:{false,true}){
+            Session m;m.running=m.anchored=true;m.state=XR_SESSION_STATE_FOCUSED;
+            auto& a=m.actions;a.psvr2=!quest;a.questSystem=quest;a.stickActive=3;
+            m.supportPublication=&pub;
+            pub.owners[0]=gx_hand_context::SUPPORT;
+            c.input=gripSupport?gx_hand_context::HAND_GRIP_RELEASE:gx_hand_context::LEFT_TRIGGER_RELEASE;
+            a.gripActive=a.triggerActive=3;
+            const uint64_t weapon=0x1D073A89ULL<<32;
+            shotgunLightContext=weapon|GetTickCount();
+            auto tilt=[&](float x,float y,bool shifted){
+                GxInput g{};g.sequence=74;g.head_valid=1;g.active_hands=3;g.stick[1][0]=x;g.stick[1][1]=y;
+                if(gripSupport)g.grip[0]=1;else g.trigger[0]=1;
+                if(l3 && shifted)g.buttons|=GX_LCLICK;
+                a.remap.apply(g,!quest,!l3 && shifted,l3 && shifted?1:0,quest);
+                a.modifierActive=(!l3 && shifted)||a.remap.clickShift;
+                m.finish_input(g);
+                return g;
+            };
+            tilt(0,0,true);auto g=tilt(.8f,0,true);
+            auto edge=shotgunLightRequest.exchange(0);
+            ::check((edge>>32)==(weapon>>32) && (edge&1)==gripSupport &&
+                (shotgunSupport.load()&6)==(gripSupport?2:4) && (g.stick[1][0]==0)==gripSupport &&
+                bool(g.buttons&(GX_LCLICK|GX_RCLICK))!=gripSupport,"support binding did not select the correct accessory path");
+            tilt(.8f,0,true);::check(!shotgunLightRequest.exchange(0),"lamp double toggled");
+            tilt(.1f,0,true);tilt(.8f,0,true);
+            a.stickActive=0;GxInput waiting{};m.finish_input(waiting);
+            ::check(shotgunLightRequest.exchange(0)!=0,"missing stick poll erased a pending lamp edge");
+            a.stickActive=3;tilt(.8f,0,true);
+            ::check(!shotgunLightRequest.exchange(0),"missing stick sample rearmed a held gesture");
+            g=tilt(0,-1,true);::check(!shotgunLightRequest.exchange(0) && g.stick[1][1]<-.9,"lamp stole down");
+            tilt(0,0,false);g=tilt(.8f,0,false);
+            ::check(g.stick[1][0]>.7 && !shotgunLightRequest.exchange(0),"lamp stole turn");
+            pub.owners[0]=gx_hand_context::FREE;
+            tilt(0,0,false);g=tilt(.9f,0,true);
+            ::check((shotgunLightRequest.exchange(0)&1)==0 && !shotgunSupport.load() && g.stick[1][0]>.7,
+                    "a squeezed controller was treated as resolved support");
+            shotgunLightContext=0;g=tilt(.9f,0,true);
+            ::check(g.stick[1][0]>.7 && !shotgunLightRequest.exchange(0),"lamp stole ordinary D-pad");
+        }
+        std::puts("PASS shotgun lamp, grip/trigger support, L3/touch shifts, repeat, release and other directions");
+        for(bool quest:{false,true})for(unsigned side:{0u,1u}){
+            Session m;auto& c=m.actions;
+            c.synced=true;c.psvr2=!quest;c.questSystem=quest;c.activeMask=c.gripActive=c.triggerActive=3;
+            c.hands[0]=1;c.hands[1]=2;c.session=(XrSession)1;c.rumble=(XrAction)1;
+            c.applyHaptic=apply;c.stopHaptic=stop;
+            m.running=m.anchored=true;m.state=XR_SESSION_STATE_FOCUSED;
+            auto& swing=m.swings[side];auto at=GetTickCount64();
+            m.nextWeaponGain=at+1000;m.weaponGain=1;
+            GxPose pose{};pose.qw=1;swing.track(pose,100000000,at);pose.x=.05;
+            swing.track(pose,120000000,at);
+            GxInput hand{};hand.size=sizeof(hand);hand.version=1;hand.active_hands=3;
+            hand.sequence=75;hand.head_valid=1;hand.grip[side]=hand.trigger[side]=1;
+            GxRumble game{};game.size=sizeof(game);game.version=1;game.sequence=75;
+            game.heavy=.4f;game.light=.3f;
+            int initial[]={pulses[0],pulses[1]};
+            m.set_native_rumble(game);m.finish_input(hand);
+            ::check(pulses[side]==initial[side] && pulses[1-side]==initial[1-side],"air swing generated haptics");
+            ::check(meleeAudio.read(GetTickCount64())==(5u<<(4*side)),"swing voice missing or crossed hands");
+            ::check(meleeMotionQuery.exchange(0)==(1u<<(8+side)),"missing hand-local melee motion query");
+            meleeSwingRequest[side]=(GetTickCount64()<<1)|1u;m.finish_input(hand);
+            ::check(pulses[side]==initial[side]+1 && pulses[1-side]==initial[1-side] &&
+                    last[side].duration==44000000 && last[side].amplitude>.2f && last[side].amplitude<.9f,
+                    "air swing has no hand-local movement");
+            ++initial[side];
+            m.set_native_rumble(game);
+            auto hit=game;hit.version=2;hit.spatial[side]=.12f;
+            m.set_native_rumble(hit);
+            ::check(pulses[side]==initial[side]+1 && pulses[1-side]==initial[1-side] &&
+                    last[side].duration==30000000 && last[side].frequency==160.f && last[side].amplitude==1.f,"impact did not exclusively pulse striking hand");
+            palmImpact[side]=at;m.finish_input(hand);
+            ::check(pulses[side]==initial[side]+1 && pulses[1-side]==initial[1-side],"one hit replayed or crossed hands");
+            ::check(meleeAudio.read(GetTickCount64())==(10u<<(4*side)) && !meleeAudio.read(GetTickCount64()),"duplicate or missing impact voice");
+            m.swings[side].fastUntil=GetTickCount64()-45; // hand already stopped at the surface
+            m.swings[side].nextImpact=0;palmImpact[side]=GetTickCount64();m.finish_input(hand);
+            ::check(pulses[side]==initial[side]+2 && pulses[1-side]==initial[1-side],"rider contact did not reach hitting hand");
+            meleeAudio.read(GetTickCount64());
+            m.swings[side].fastUntil=0;m.swings[side].nextImpact=0;palmImpact[side]=GetTickCount64();m.finish_input(hand);
+            ::check(pulses[side]==initial[side]+2,"idle contact became a punch");
+            m.swings[side].fastUntil=GetTickCount64()+90;m.finish_input(hand);
+            ::check(pulses[side]==initial[side]+3,"contact just before motion sampling got lost");
+            ++initial[side];meleeAudio.read(GetTickCount64());
+            m.weaponGain=0;m.swings[side].nextImpact=0;palmImpact[side]=GetTickCount64();m.finish_input(hand);
+            ::check(meleeAudio.read(GetTickCount64())==(10u<<(4*side)),"audio depends on controller strength");
+            // A game damage record can arrive after release and deceleration.
+            m.swings[side].nextImpact=0;m.swings[side].fastUntil=0;m.weaponGain=1;
+            hand.trigger[side]=hand.grip[side]=0;pedDamageImpact[side]=GetTickCount64();
+            m.finish_input(hand);++initial[side];
+            ::check(pulses[side]==initial[side]+2 && !meleeAudio.read(GetTickCount64()) &&
+                    pulses[1-side]==initial[1-side],"damage missed its hand or duplicated the managed voice");
+            pedDamageImpact[side]=GetTickCount64();m.finish_input(hand);
+            ::check(pulses[side]==initial[side]+2,"damage repeated the same impact");
+            m.state=XR_SESSION_STATE_VISIBLE;palmImpact[side]=at;m.finish_input(hand);
+            ::check(pulses[side]==initial[side]+2,"contact replayed after focus loss");
+        }
         wchar_t dir[MAX_PATH],ini[MAX_PATH],previous[32768];
         const DWORD had=GetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",previous,32768);
         ::check(GetTempPathW(MAX_PATH,dir) && GetTempFileNameW(dir,L"gxh",0,ini) &&
@@ -103,6 +283,25 @@ struct HapticTestRuntime {
             }
             ::check(last[1].amplitude==1.f && (family!=2 || last[1].duration==76000000),"max strength");
         }
+        for(auto percent : {L"0",L"100",L"150",L"200"}){
+            ::check(WritePrivateProfileStringW(L"VR",L"haptic_percent",percent,ini)!=0,"write impact gain");
+            const int level=_wtoi(percent),before=pulses[0],other=pulses[1];
+            const bool sent=a.melee_impact(0,gx_bike::hapticGain(false),now);
+            ::check(sent==(level>0) && pulses[0]==before+int(sent) && pulses[1]==other,"melee gain/hand isolation");
+            if(sent)::check(last[0].duration==(level==100?26:level==150?30:34)*1000000LL && last[0].frequency==160.f &&
+                           last[0].amplitude==1.f,"impact amplitude and duration");
+            auto start=now+500;
+            a.nextMotion[0]=a.recoilUntil[0]=0;
+            const float gain=gx_bike::hapticGain(false);
+            ::check(a.melee_motion(0,.9f,gain,start)==(level>0),"movement gain");
+            if(!sent)continue;
+            const float slow=last[0].amplitude;
+            ::check(a.melee_motion(0,2.5f,gain,start+22) && last[0].amplitude>slow &&
+                    a.melee_motion(0,1.f,gain,start+44) && !a.melee_motion(0,0,gain,start+66),"sustained speed response");
+            a.melee_impact(0,gain,start+45);
+            ::check(!a.melee_motion(0,2.f,gain,start+105),"swing overwrote contact");
+            std::printf("MELEE %d%% slow %.2f, impact %.2f for %lld ms\n",level,slow,last[0].amplitude,last[0].duration/1000000);
+        }
         SetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",had ? previous : nullptr);DeleteFileW(ini);
         std::puts("PASS real INI 100/150/200 across all weapon pulses, support confirm, swapped binding, release and dual-wield exclusion");
         std::puts("PASS OpenXR hand, amplitude, duration, focus, duplicate prevention and concurrent road feedback");
@@ -110,6 +309,7 @@ struct HapticTestRuntime {
 };
 }
 int main(int argc,char** argv) {
+    std::setvbuf(stdout,nullptr,_IONBF,0);
     const bool quest=argc==2 && std::string(argv[1])=="quest";
     native_xr::HapticTestRuntime::run();
     using namespace native_xr;

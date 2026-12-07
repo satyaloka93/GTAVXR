@@ -150,6 +150,7 @@ namespace GtavxrSuite {
         }
 
         PreparedSelection BuildSelection(Profile profile, VersionManifest version, List<ModManifest> inputs, Action<PlayProgress> progress) {
+            Psvr2Release.ApplyMvgaGraphics(version,inputs,blobs,env);
             var prepared=new PreparedSelection { mods=inputs,
                                                  settings_xml=new Dictionary<string,string>() };
             var sources=inputs.Where(m=>m.kind=="content-source").ToList();

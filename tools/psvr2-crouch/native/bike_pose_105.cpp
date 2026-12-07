@@ -260,7 +260,7 @@ uintptr_t afterMountedPose(void* ped,unsigned char pass) {
         Guard lock;
         const auto now=GetTickCount64();
         auto* live=primary(ped);
-        bool useHands=hands.ped==ped && now-hands.tick<=200 && mounted(ped,hands.bike);
+        bool useHands=hands.ped==ped && now-hands.tick<=150 && (hands.foot ? !(field<uint32_t>(ped,0x1468)&(1u<<30)) : mounted(ped,hands.bike));
         bool useBody=binding.ped==ped && binding.published && now-binding.published<=200 && mounted(ped,binding.bike);
         bool combined=useBody && useHands && hands.skeleton==binding.skeleton && hands.bike==binding.bike;
         bool changed=useBody && apply(binding,live,saved,combined);
@@ -404,12 +404,12 @@ extern "C" __declspec(dllexport) int64_t BikePoseShoulders105(uint64_t token,flo
     return static_cast<int64_t>(binding.applications);
 }
 
-extern "C" __declspec(dllexport) int64_t BikeHandsBegin105(void* ped,void* bike,const int* indices){
+static int64_t beginHandRig(void* ped,void* bike,const int* indices,bool foot){
     Guard lock;
-    if(!ped || !bike || !indices || !mounted(ped,bike) || !install(ped))return -1;
+    if(!ped || !indices || (foot ? (field<uint32_t>(ped,0x1468)&(1u<<30))!=0 : (!bike || !mounted(ped,bike))) || !install(ped))return -1;
     auto* live=primary(ped);
     if(!live || !live->layout)return -1;
-    HandRig next;next.count=live->count;
+    HandRig next;next.foot=foot;next.count=live->count;
     if(!handLayout(next,indices,field<const short*>(live->layout,0x38)))return -1;
     next.ped=ped;next.bike=bike;next.skeleton=live;next.layout=live->layout;
     if(handSaved.ped && handSaved.ped!=ped){
@@ -418,6 +418,52 @@ extern "C" __declspec(dllexport) int64_t BikeHandsBegin105(void* ped,void* bike,
     }
     next.token=++generation;hands=next;handPed.store(ped,std::memory_order_release);
     return next.token;
+}
+extern "C" __declspec(dllexport) int64_t BikeHandsBegin105(void* ped,void* bike,const int* indices){
+    return beginHandRig(ped,bike,indices,false);
+}
+extern "C" __declspec(dllexport) int64_t FootHandsBegin105(void* ped,const int* indices){
+    return beginHandRig(ped,nullptr,indices,true);
+}
+static int setWeaponSupport(uint64_t token,int side,const XMFLOAT3* vectors,int compact){
+    Guard lock;
+    if(!token || hands.token!=token || !hands.foot || side<0 || side>1 || !vectors)return 0;
+    auto offset=XMLoadFloat3(vectors),along=XMLoadFloat3(vectors+1),up=XMLoadFloat3(vectors+2);
+    if(!(length3(offset)<.45f && length3(along)>.98f && length3(along)<1.02f &&
+         length3(up)>.98f && length3(up)<1.02f && std::abs(dot3(up,along))<.025f))return 0;
+    if(hands.compactWeapon!=compact || hands.supportSide!=side)hands.compactDraw=0;
+    hands.compactWeapon=compact;hands.supportSide=side;hands.supportPalm=vectors[0];hands.supportForward=vectors[1];hands.supportUp=vectors[2];
+    hands.tick=GetTickCount64();return 1;
+}
+extern "C" __declspec(dllexport) int FootWeaponSupport105(uint64_t token,int side,const XMFLOAT3* vectors){
+    return setWeaponSupport(token,side,vectors,0);
+}
+extern "C" __declspec(dllexport) int FootCompactWeapon105(uint64_t token,int side,int pistol,const XMFLOAT3* vectors){
+    return setWeaponSupport(token,side,vectors,pistol?1:2);
+}
+extern "C" __declspec(dllexport) float FootCompactDrawError105(uint64_t token){
+    Guard lock;
+    if(!token || token!=hands.token || !hands.compactDraw || GetTickCount64()-hands.compactDraw>120)return -1.f;
+    return hands.compactError;
+}
+extern "C" __declspec(dllexport) int FootHandsSurfaces105(uint64_t token,unsigned mask,const XMFLOAT4* planes){
+    Guard lock;
+    if(!token || hands.token!=token || !hands.foot || !planes)return 0;
+    hands.surfaceMask=0;
+    for(unsigned i=0;i<10;i++)if(mask&(1u<<i)){
+        const auto& p=planes[i];
+        const float n=p.x*p.x+p.y*p.y+p.z*p.z;
+        if(n>.98f && n<1.02f && std::abs(p.w)<.45f){
+            hands.planes[i]=p;hands.surfaceMask|=1u<<i;
+        }
+    }
+    return 1;
+}
+extern "C" __declspec(dllexport) int FootHandsSqueeze105(uint64_t token,float left,float right){
+    Guard lock;
+    if(!token || hands.token!=token || !hands.foot || !std::isfinite(left) || !std::isfinite(right))return 0;
+    hands.supportSide=-1;hands.squeeze[0]=std::clamp(left,0.f,1.f);hands.squeeze[1]=std::clamp(right,0.f,1.f);
+    hands.tick=GetTickCount64();return 1;
 }
 extern "C" __declspec(dllexport) void BikeHandsBindSpine105(uint64_t token,int spine,int neck,float parkedPitch){
     Guard lock;
@@ -526,4 +572,24 @@ extern "C" __declspec(dllexport) int CarFreePalms105(uint64_t token,float* point
 extern "C" __declspec(dllexport) void BikeHandsEnd105(uint64_t token){
     Guard lock;
     if(token && token==hands.token){hands.ped=nullptr;hands.token=0;handPed.store(nullptr,std::memory_order_release);}
+}
+
+extern "C" __declspec(dllexport) int FootHandsDraw105(float* spans){
+    Guard lock;
+    if(!spans || !hands.token || !hands.foot || GetTickCount64()-hands.drawTick>120)return 0;
+    std::copy_n(hands.drawSpan,2,spans);return 1;
+}
+extern "C" __declspec(dllexport) int FootHandsProbeOffsets105(float* out){
+    Guard lock;
+    if(!out || !hands.token || !hands.foot || GetTickCount64()-hands.drawTick>120)return 0;
+    static_assert(sizeof(hands.probeOffsets)==30*sizeof(float));
+    memcpy(out,hands.probeOffsets,sizeof(hands.probeOffsets));
+    return 1;
+}
+extern "C" __declspec(dllexport) int FootHandsOffsets105(float* out){
+    Guard lock;
+    if(!out || !hands.token || !hands.foot || GetTickCount64()-hands.drawTick>120)return 0;
+    static_assert(sizeof(hands.drawOffsets)==36*sizeof(float));
+    memcpy(out,hands.drawOffsets,sizeof(hands.drawOffsets));
+    return 1;
 }

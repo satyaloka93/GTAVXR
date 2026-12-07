@@ -1,5 +1,11 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.6
+
+- Added zoom-dependent scope stabilization, revised compact weapon support poses, and fixed shifted flashlight input while holding a support grip.
+- Added movement and impact feedback for physical melee, updated standing pedestrian contact, and restored L3 plus right-stick D-pad and character selection.
+- Added adjustable per-eye CAS sharpening and an optional MVGA 2.65 lighting and ambient-occlusion update. [Changes, installation and rollback](docs/releases/PSVR2.6.md)
+
 ## 1.0.5-psvr2.5
 
 - The native phone appears in the tracked right hand while riding a motorcycle or bicycle. Stowing it releases the hand for riding controls.

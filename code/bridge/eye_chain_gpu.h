@@ -26,6 +26,7 @@
 #include "eye_chain_cs_bytes.h"
 #include "eye_chain_vs_bytes.h"
 #include "eye_chain_ps_bytes.h"
+#include "eye_chain_cas_ps_bytes.h"
 
 namespace gx_chain {
 using Microsoft::WRL::ComPtr;
@@ -74,11 +75,11 @@ public:
     bool valid() const { return previous_ != NULL; }
 };
 
-struct BlitConstants { float src[4]; float srcSize[2]; float dstOrigin[2]; float dstSize[2]; uint32_t flags, pad; };
+struct BlitConstants { float src[4]; float srcSize[2]; float dstOrigin[2]; float dstSize[2]; uint32_t flags; float sharpness; };
 
 class Blitter {
     ComPtr<ID3D11Device> device_; ComPtr<ID3DDeviceContextState> state_;
-    ComPtr<ID3D11VertexShader> vs_; ComPtr<ID3D11PixelShader> ps_; ComPtr<ID3D11Buffer> constants_;
+    ComPtr<ID3D11VertexShader> vs_; ComPtr<ID3D11PixelShader> ps_, casPs_; ComPtr<ID3D11Buffer> constants_;
     ComPtr<ID3D11SamplerState> sampler_; ComPtr<ID3D11RasterizerState> raster_; ComPtr<ID3D11DepthStencilState> depth_;
     struct Target { ID3D11Texture2D* texture; ComPtr<ID3D11RenderTargetView> view; bool linearize; };
     std::vector<Target> targets_;              // swapchain images live for the session; bounded cache
@@ -97,7 +98,7 @@ class Blitter {
     }
 public:
     bool ready() const { return ps_ != nullptr; }
-    void close() { targets_.clear(); scratch_.clear(); depth_.Reset(); raster_.Reset(); sampler_.Reset(); constants_.Reset(); ps_.Reset(); vs_.Reset(); state_.Reset(); device_.Reset(); }
+    void close() { targets_.clear(); scratch_.clear(); depth_.Reset(); raster_.Reset(); sampler_.Reset(); constants_.Reset(); casPs_.Reset(); ps_.Reset(); vs_.Reset(); state_.Reset(); device_.Reset(); }
     void init(ID3D11Device* d)
     {
         if(ready()) return;
@@ -116,12 +117,14 @@ public:
     }
     // source rect (sx,sy,sw,sh of a srcW x srcH texture) -> target viewport (dx,dy,dw,dh); bilinear unless sizes match
     void draw(ID3D11DeviceContext* c, ID3D11Texture2D* t, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, ID3D11ShaderResourceView* src,
-              uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh, uint32_t srcW, uint32_t srcH, bool opaque)
+              uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh, uint32_t srcW, uint32_t srcH, bool opaque, float sharpness = 0)
     {
         Need(ready() && c && t && src && dw && dh && sw && sh, "blit_input");
+        if(sharpness > 0 && !casPs_)
+            Hr(device_->CreatePixelShader(GxChainCasPs, sizeof(GxChainCasPs), NULL, &casPs_), "cas_ps");
         Target& x = target(t);
         BlitConstants k{{(float)sx, (float)sy, (float)sw, (float)sh}, {(float)srcW, (float)srcH}, {(float)dx, (float)dy}, {(float)dw, (float)dh},
-                        (sw != dw || sh != dh ? 1u : 0u) | (x.linearize ? 2u : 0u) | (opaque ? 4u : 0u), 0};
+                        (sw != dw || sh != dh ? 1u : 0u) | (x.linearize ? 2u : 0u) | (opaque ? 4u : 0u), sharpness};
         ComPtr<ID3D11DeviceContext1> c1; Hr(c->QueryInterface(IID_PPV_ARGS(&c1)), "blit_context1");
         StateScope saved(c1.Get(), state_.Get()); Need(saved.valid(), "blit_state_swap");
         c1->ClearState();
@@ -130,7 +133,7 @@ public:
         c1->RSSetViewports(1, &v); c1->RSSetState(raster_.Get());
         ID3D11RenderTargetView* rtv = x.view.Get(); c1->OMSetRenderTargets(1, &rtv, NULL); c1->OMSetDepthStencilState(depth_.Get(), 0);
         c1->IASetInputLayout(NULL); c1->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        c1->VSSetShader(vs_.Get(), NULL, 0); c1->PSSetShader(ps_.Get(), NULL, 0);
+        c1->VSSetShader(vs_.Get(), NULL, 0); c1->PSSetShader(sharpness > 0 ? casPs_.Get() : ps_.Get(), NULL, 0);
         ID3D11Buffer* cb = constants_.Get(); c1->PSSetConstantBuffers(0, 1, &cb);
         ID3D11SamplerState* sm = sampler_.Get(); c1->PSSetSamplers(0, 1, &sm); c1->PSSetShaderResources(0, 1, &src);
         c1->Draw(3, 0);
@@ -162,13 +165,13 @@ public:
     }
     // CopyResource / CopySubresourceRegion semantics into a target of another 8-bit family (RGBA swapchains, A2)
     void copy(ID3D11DeviceContext* c, ID3D11Texture2D* t, uint32_t dx, uint32_t dy, ID3D11Texture2D* s,
-              const D3D11_BOX* box, bool opaque = false)
+              const D3D11_BOX* box, bool opaque = false, float sharpness = 0)
     {
         D3D11_TEXTURE2D_DESC sd{}; s->GetDesc(&sd);
         const uint32_t sx = box ? box->left : 0, sy = box ? box->top : 0, sw = box ? box->right - box->left : sd.Width, sh = box ? box->bottom - box->top : sd.Height;
         Need(sx + sw <= sd.Width && sy + sh <= sd.Height, "copy_source_rect");
         ComPtr<ID3D11ShaderResourceView> view = readable(c, s);
-        draw(c, t, dx, dy, sw, sh, view.Get(), sx, sy, sw, sh, sd.Width, sd.Height, opaque);
+        draw(c, t, dx, dy, sw, sh, view.Get(), sx, sy, sw, sh, sd.Width, sd.Height, opaque, sharpness);
     }
 };
 
@@ -276,6 +279,7 @@ public:
         strncpy_s(s.reason, sizeof(s.reason), reason_.c_str(), _TRUNCATE);
     }
     // world eye e: source = the game's render-size eye output, target = this eye's output-size swapchain image
+    float sharpness = 0;
     void present(ID3D11DeviceContext* c, unsigned e, uint64_t generation, ID3D11Texture2D* source, ID3D11Texture2D* target)
     {
         Need(configured_ && e < 2 && source && target, "present_input");
@@ -348,7 +352,7 @@ private:
     {
         D3D11_TEXTURE2D_DESC s{}, t{}; source->GetDesc(&s); target->GetDesc(&t);
         ComPtr<ID3D11ShaderResourceView> view = blit_.readable(c, source);
-        blit_.draw(c, target, 0, 0, t.Width, t.Height, view.Get(), 0, 0, s.Width, s.Height, s.Width, s.Height, true);
+        blit_.draw(c, target, 0, 0, t.Width, t.Height, view.Get(), 0, 0, s.Width, s.Height, s.Width, s.Height, true, sharpness);
     }
     bool wait(UINT64 v, DWORD ms)
     {
@@ -639,7 +643,7 @@ private:
         Hr(ctx4_->Wait(fence11_.Get(), done), "return_wait");
         if(time11) c->End(t11.t[2].Get());
         D3D11_TEXTURE2D_DESC t{}; target->GetDesc(&t);
-        blit_.draw(c, target, 0, 0, t.Width, t.Height, e.outS.Get(), 0, 0, ow_, oh_, ow_, oh_, true);
+        blit_.draw(c, target, 0, 0, t.Width, t.Height, e.outS.Get(), 0, 0, ow_, oh_, ow_, oh_, true, sharpness);
         if(time11) { c->End(t11.t[3].Get()); c->End(t11.disjoint.Get()); disjointEnd.q = nullptr; t11.pending = true; }
     }
 };

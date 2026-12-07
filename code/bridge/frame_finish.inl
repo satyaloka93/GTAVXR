@@ -93,6 +93,15 @@
         std::array<XrCompositionLayerQuad,4> opticLayers{};unsigned opticCount=0;
         if(world&&count<layerLimit&&perf147.cpu("scope_optic_layers",[&](){return scope_optic_layers(opticLayers.data(),layerLimit-count,opticCount);}))
             for(unsigned i=0;i<opticCount;++i)layers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&opticLayers[i]);
+        const bool steadyEligible=submit && state==XR_SESSION_STATE_FOCUSED && !panel && !theatre.active &&
+            !cheekyMenuOpen && !overlayState.visible;
+        unsigned steadyMask=scopePanel.active ? 3u : opticCount ? scopeViewingMask : 0u;
+        double opticFov=32.;
+        if(!scopePanel.active && steadyMask){
+            opticFov=scopeOptics[(steadyMask&1u)?0:1].halfAngle*(360./3.141592653589793);
+            if(scopeSupport>=0)steadyMask|=1u<<scopeSupport;
+        }
+        note_scope_frame(scopePanel.active,steadyEligible?steadyMask:0u,opticFov,timing.predictedDisplayTime);
         if(haveSubtitles)layers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&subtitles);
         XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};ei.displayTime=timing.predictedDisplayTime;ei.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;ei.layerCount=count;ei.layers=submit?layers:nullptr;
         if(submit&&!cancel)publish_cheeky_gaze(); // read by Cheeky at the next frame's DLSS evaluations

@@ -216,6 +216,9 @@ extern "C" int GX_CALL GtavxrPsvr2SetBikeGrips3(int vehicle,uint32_t model,const
     if (report.tick>=native_xr::bikeContactAfter.load() && native_xr::requestBikeContact.compare_exchange_strong(contact,0)) return 2;
     return native_xr::requestBikeFace.load()==vehicle ? 1 : 0;
 }
+extern "C" int GX_CALL GtavxrCasSharpness1(int percent) noexcept {
+    try { return gx_graphics::configure(percent); } catch(...) { return -1; }
+}
 extern "C" int GX_CALL GtavxrTestPicture1(int request) noexcept {
     return native_xr::pictureTimer.status(GetTickCount64(),request!=0);
 }
@@ -592,4 +595,54 @@ extern "C" int GX_CALL GtavxrSetScopePanel1(void*h,const GxScopePanel*p) noexcep
     bool accepted=false;
     const int result=guarded(h,[&](Bridge&b){accepted=b.xr.set_scope_panel(p);});
     return result?result:(accepted?0:1);
+}
+
+extern "C" int GX_CALL GtavxrReadPedHands1(float* sample) noexcept {
+    return sample ? native_xr::pedContact.read(sample,GetTickCount64()) : 0;
+}
+extern "C" void GX_CALL GtavxrSetPedHands1(int mask,const float* delta) noexcept {
+    if(delta)native_xr::pedContact.write(mask,delta,GetTickCount64());
+}
+
+extern "C" unsigned GX_CALL GtavxrCharacterWheelAxes1(int opened) noexcept {
+    auto sample=native_xr::characterWheelSample.load();
+    auto now=GetTickCount64();
+    if(!sample || now-(sample>>17)>100)return 0;
+    if(opened)native_xr::characterWheelOpened=now;
+    return unsigned(sample&0x1ffffu);
+}
+extern "C" void GX_CALL GtavxrScopedCameraFov1(float degrees) noexcept {
+    if(std::isfinite(degrees) && degrees>=.1f && degrees<179.f)
+        native_xr::scopeFovSample.store((GetTickCount64()<<16)|uint64_t(std::lround(degrees*100.f)));
+}
+extern "C" unsigned GX_CALL GtavxrReadMeleeAudio1() noexcept {
+    return native_xr::meleeAudio.read(GetTickCount64()) | native_xr::meleeMotionQuery.exchange(0);
+}
+extern "C" int GX_CALL GtavxrWeaponSupportHand1() noexcept {
+    const auto now=GetTickCount64();
+    native_xr::weaponFitWanted.store(now,std::memory_order_relaxed);
+    const auto sample=native_xr::weaponFitHand.load();
+    return sample && now-(sample>>2)<85 ? int(sample&3)-1 : -1;
+}
+extern "C" unsigned GX_CALL GtavxrShotgunLight1(unsigned weapon) noexcept {
+    const auto now=GetTickCount64();
+    native_xr::shotgunLightContext=weapon ? (uint64_t(weapon)<<32)|uint32_t(now) : 0;
+    const auto request=native_xr::shotgunLightRequest.exchange(0);
+    const auto held=native_xr::shotgunSupport.load();
+    const unsigned binding=weapon && uint32_t(held>>32)==weapon && uint32_t(now)-(uint32_t(held)&~7u)<90 ? unsigned(held)&6u : 0u;
+    const bool edge=weapon && uint32_t(request>>32)==weapon && uint32_t(now)-(uint32_t(request)&~1u)<=180;
+    return binding|(edge ? ((request&1) ? 1u : 8u) : 0u);
+}
+extern "C" void GX_CALL GtavxrMeleeSwingHaptic1(unsigned hand,unsigned fistOnly) noexcept {
+    if(hand<2)native_xr::meleeSwingRequest[hand]=(GetTickCount64()<<1)|(fistOnly!=0);
+}
+extern "C" void GX_CALL GtavxrPedDamageImpact1(unsigned hand) noexcept {
+    if(hand<2)native_xr::pedDamageImpact[hand]=GetTickCount64();
+}
+extern "C" void GX_CALL GtavxrPalmImpact1(unsigned hand) noexcept {
+    if(hand<2)native_xr::palmImpact[hand]=GetTickCount64();
+}
+
+extern "C" int GX_CALL GtavxrFootSqueeze1(float* out) noexcept {
+    return out ? native_xr::pedContact.squeeze(out,GetTickCount64()) : 0;
 }

@@ -4,6 +4,10 @@
 #include <cstdio>
 #include <initializer_list>
 #include <cstring>
+#include <math.h>
+namespace game105 {
+#include "../../vr/core/core/steamvr_menu_gesture.h"
+}
 static int failures = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
@@ -15,6 +19,64 @@ static unsigned clicks(uint32_t b) { return ((b & GX_LCLICK) ? 1u : 0u) | ((b & 
 static GxInput step(gx_psvr2::Remap& m, bool psvr2, bool mod, GxInput i) { m.apply(i, psvr2, mod, clicks(i.buttons)); return i; }
 
 int main() {
+    for(bool quest:{false,true})for(bool steam:{false,true}){
+        gx_psvr2::Remap remap;gx_psvr2::CharacterWheel wheel;game105::gx_steam_menu::Gesture host;
+        unsigned axes=0;uint64_t now=1000;
+        auto replay=[&](unsigned buttons,float x,float y,bool open=false){
+            GxInput raw=in(buttons,0,0,x,y);raw.head_valid=1;
+            if(steam)raw.reserved|=GX_INPUT_STEAMVR;
+            // Both click actions are bound even when R3 is physically released.
+            remap.apply(raw,!quest,false,3,quest);
+            axes=wheel.route(raw,true,open);
+            game105::GxInput input;
+            static_assert(sizeof(input)==sizeof(raw),"bridge/host input layout");
+            std::memcpy(&input,&raw,sizeof(raw));now+=16;
+            auto routed=host.update(input,true,false,now);
+            CHECK(!routed.recenter && !(routed.menuButtons&GX_MENU));
+            if(wheel.selecting)CHECK(raw.stick[1][0]==0 && raw.stick[1][1]==-1);
+            return routed.gameButtons;
+        };
+        const unsigned chord=GX_LCLICK|GX_RCLICK;
+        replay(0,0,0);
+        replay(GX_LCLICK,0,0);now+=250;
+        CHECK(replay(GX_LCLICK,0,0)==GX_LCLICK && !remap.clickShift);
+        // The native arbiter can consume the transition frame and must then pass the chord.
+        replay(GX_LCLICK,0,-1);
+        CHECK(replay(GX_LCLICK,0,-1)==chord && remap.clickShift && axes==0x10000);
+        CHECK(replay(GX_LCLICK,0,0,true)==chord);
+        CHECK(replay(GX_LCLICK,-1,0,true)==chord && axes==0x10180);
+        CHECK(replay(GX_LCLICK,0,1,true)==chord && axes==0x18001);
+        CHECK(replay(GX_LCLICK,1,0,true)==chord && axes==0x1ff80);
+        CHECK(replay(GX_LCLICK,0,-1,true)==chord && axes==0x180ff);
+        CHECK(replay(0,1,0)==0 && axes==0 && !remap.clickShift);
+        replay(0,0,0);
+        replay(chord,0,0);
+        replay(chord,1,0);
+        replay(GX_LCLICK,1,0);
+        CHECK(!remap.clickShift); // releasing a real R3 ends its two-click chord
+    }
+    for(bool quest:{false,true})for(bool realClicks:{false,true}){
+        gx_psvr2::Remap remap;gx_psvr2::CharacterWheel wheel;
+        auto route=[&](float x,float y,bool held,bool opened){
+            GxInput sample=in(realClicks && held ? GX_LCLICK|GX_RCLICK : 0,0,0,x,y);
+            remap.apply(sample,!quest,!realClicks && held,clicks(sample.buttons),quest);
+            unsigned axes=wheel.route(sample,true,opened);
+            if(wheel.selecting)CHECK(sample.stick[1][0]==0 && sample.stick[1][1]==-1);
+            if(!held)CHECK(!axes && sample.stick[1][0]==0 && sample.stick[1][1]==0);
+            return axes;
+        };
+        CHECK(route(0,1,true,false)==0);
+        CHECK(route(0,-1,true,false)==0x10000);
+        CHECK(route(0,-1,true,true)==0x10000);
+        CHECK(route(0,0,true,true)==0x10000);
+        CHECK(route(-1,0,true,true)==0x10180); // Michael
+        CHECK(route(0,1,true,true)==0x18001);  // Franklin
+        CHECK(route(1,0,true,true)==0x1ff80);  // Trevor
+        CHECK(route(0,-1,true,true)==0x180ff);
+        CHECK(route(1,0,false,false)==0);
+        CHECK(route(0,0,false,false)==0);
+        CHECK(route(-1,0,true,false)==0);
+    }
     {
         gx_psvr2::StealthFlick flick;
         CHECK(!flick.update(true,0,-1)); // already deflected at startup

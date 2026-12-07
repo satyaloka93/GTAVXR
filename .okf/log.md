@@ -1,5 +1,43 @@
 # Update log
 
+## 2026-12-07
+
+* Traced the [SteamVR resolution override, DLSS input and output sizes, and CAS GPU cost](porting/diagnosing-a-vr-port.md#trace-resolution-from-the-runtime-to-the-headset).
+
+* Added the [original and tweaked MVGA parked Issi comparison with OFXR off](porting/diagnosing-a-vr-port.md#verify-the-normal-launch).
+
+* Added the [CAS navigation regression and OFXR performance comparison](porting/diagnosing-a-vr-port.md#verify-the-normal-launch).
+
+* Recorded the [native MVGA file length rejection and in-game mount test](porting/diagnosing-a-vr-port.md#verify-the-normal-launch).
+
+* Recorded the [compact weapon mesh sections and missed melee damage cases](porting/diagnosing-a-vr-port.md).
+
+* Recorded the [trigger versus grip comparison](porting/diagnosing-a-vr-port.md) and the two native flashlight transitions under sustained aim.
+
+* Recorded the [non-aimed shotgun light readback and physical impact comparison](porting/diagnosing-a-vr-port.md), including the missing Circle reference hit.
+
+* Recorded [standing pedestrian contact distances and the bump logger’s blind spot](porting/diagnosing-a-vr-port.md) for reports of being unable to approach an NPC.
+
+* Recorded the [Pistol and Tactical SMG support poses](porting/diagnosing-a-vr-port.md), their measured solver targets and the limit of the autoplay comparison.
+
+* Added the [delayed melee contact and shifted shotgun flashlight cases](porting/diagnosing-a-vr-port.md).
+
+* Recorded the [continuous melee movement, 100% impact and slow scoped sweep replays](porting/diagnosing-a-vr-port.md).
+
+* Added the [scope stabilization and grip-to-aim replay](porting/diagnosing-a-vr-port.md).
+
+* Traced the [original cloth swing and nine fist impact samples](porting/diagnosing-a-vr-port.md) following the headset report of a distorted minigame cue.
+
+* Recorded the [physical melee mixer test](porting/diagnosing-a-vr-port.md), including a silent swing record and an impact lost in street ambience.
+
+* Recorded the missing L3-only D-pad gesture and its [timed controller replay](porting/diagnosing-a-vr-port.md).
+
+* Added the separate hold and highlight inputs used by the [story character selector](porting/diagnosing-a-vr-port.md).
+
+* Recorded the reversed lateral pull and the independent body and fixed-prop measurements in the [VR port diagnosis guide](porting/diagnosing-a-vr-port.md).
+
+* Recorded the standing pedestrian contact failure, the final rendered fingertip measurement and the independent object pickup control in the [VR port diagnosis guide](porting/diagnosing-a-vr-port.md).
+
 ## 2026-12-06
 
 * Recorded headset verification of [bicycle pedaling with the phone open](porting/vehicle-grips-and-steering.md) on PSVR2 and Quest 3 for PSVR2.5.

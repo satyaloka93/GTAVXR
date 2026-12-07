@@ -84,6 +84,115 @@ void testFingerLatches() {
     check(applyHands(rig,&sk,cache) && !std::memcmp(initial.data(),palette.data(),sizeof(palette)),
           "no on-foot sample must leave the game's fingers alone");
     cache.restore(actor,&sk);
+    auto drawnTip=[&](int distal){
+        auto before=affine(initial[distal]);
+        auto tip=before.r[3]+(before.r[3]-affine(initial[distal-1]).r[3])*.65f;
+        return XMVector3TransformCoord(tip,XMMatrixInverse(nullptr,before)*affine(palette[distal]));
+    };
+    // Squeeze controls only the selected hand in the final draw. Verify the
+    // points consumed by collision queries against that same rendered palette.
+    rig.foot=true;
+    for(int side=0;side<2;++side){
+        int wrist=3+side*sideBones,primary=3+(1-side)*sideBones;
+        auto goal=(pos(wrist)+pos(wrist+7))*.5f+XMVectorSet(side?-.045f:.045f,.012f,-.035f,0);
+        rig.supportSide=side;rig.supportForward={0,1,0};rig.supportUp={0,0,1};
+        XMStoreFloat3(&rig.supportPalm,goal-pos(primary));
+        check(applyHands(rig,&sk,cache),"supported draw rejected");
+        check(length3((pos(wrist)+pos(wrist+7))*.5f-goal)<.001f,"support palm missed the exterior target");
+        for(int j=primary-2;j<primary+16;++j)check(same(palette[j],initial[j]),"support changed the primary arm");
+        auto knuckles=XMVector3Normalize(pos(wrist+4)-pos(wrist+13));
+        check(dot3(knuckles,XMVectorSet(0,0,1,0))>.99f,"support index below little finger");
+        cache.restore(actor,&sk);
+        check(!std::memcmp(initial.data(),palette.data(),sizeof(palette)),"support survived release");
+        for(int model:{1,2}){
+            rig.compactWeapon=model;
+            rig.supportForward=model==1?XMFLOAT3{0,1,0}:XMFLOAT3{side?-1.f:1.f,0,0};
+            rig.supportUp=model==1?XMFLOAT3{0,0,1}:XMFLOAT3{0,1,0};
+            const auto axis=XMLoadFloat3(&rig.supportUp);
+            const auto along=XMLoadFloat3(&rig.supportForward);
+            const auto outward=XMVector3Cross(along,axis)*(side==0?-1.f:1.f);
+            auto centre=goal-outward*(model==1?.035f:.039f)+along*.026f;
+            XMStoreFloat3(&rig.supportPalm,centre-pos(primary));
+            check(applyHands(rig,&sk,cache),"compact support draw failed");
+            for(int d=1;d<5;d++){
+                int first=wrist+1+3*d;
+                for(int k=1;k<=2;k++){
+                    auto radial=pos(first+k)-centre;radial-=axis*dot3(radial,axis);
+                    check(length3(radial)>(model==1?.030f:.034f),"support digit crossed compact grip");
+                    float before=length3(affine(initial[first+k]).r[3]-affine(initial[first+k-1]).r[3]);
+                    check(std::abs(before-length3(pos(first+k)-pos(first+k-1)))<.0005f,"support length changed");
+                }
+            }
+            for(int j=primary-2;j<primary+16;++j)check(same(palette[j],initial[j]),"compact pose changed primary");
+            cache.restore(actor,&sk);rig.compactWeapon=0;
+        }
+    }
+    rig.supportSide=-1;
+    for(unsigned mask:{1u,2u,3u,0u}){
+        for(int h=0;h<2;h++)rig.squeeze[h]=(mask&(1u<<h))?1.f:0.f;
+        check(applyHands(rig,&sk,cache),"on-foot draw was skipped");
+        for(int h=0;h<2;h++){
+            int wrist=3+h*sideBones;
+            check(same(palette[wrist],initial[wrist]),"squeezing displaced the wrist");
+            int lastMiddle=wrist+9;
+            check(same(palette[lastMiddle],initial[lastMiddle])==!(mask&(1u<<h)),
+                  "finger squeeze changed the wrong hand");
+            auto tip=drawnTip(lastMiddle);
+            auto distal=affine(initial[lastMiddle]).r[3];
+            auto middle=affine(initial[lastMiddle-1]).r[3];
+            auto openOffset=distal+(distal-middle)*.65f-pos(wrist);
+            check(length3(openOffset-XMLoadFloat3(&rig.probeOffsets[h][2]))<.00001f,
+                  "curl fed the corrected fingertip back into the next collision query");
+            auto reported=XMLoadFloat3(&rig.drawOffsets[h][3]);
+            check(length3(tip-pos(wrist)-reported)<.00001f,"collision readback missed the drawn fingertip");
+        }
+        cache.restore(actor,&sk);
+        check(!std::memcmp(initial.data(),palette.data(),sizeof(palette)),"squeeze leaked into the next draw");
+    }
+    // Two parallel planes: one in the path of a closing finger, another in
+    // the path of an open finger. Read the rendered joints after each solve.
+    for(int h=0;h<2;h++){
+        int wrist=3+h*sideBones,mid=wrist+7;
+        auto clearance=[&](FXMVECTOR normal){
+            auto tip=drawnTip(mid+2);
+            return std::min({dot3(normal,pos(mid+1)-pos(wrist)),dot3(normal,pos(mid+2)-pos(wrist)),
+                dot3(normal,tip-pos(wrist))});
+        };
+        for(int closing=0;closing<=1;closing++){
+            rig.surfaceMask=0;rig.squeeze[h]=float(closing);
+            check(applyHands(rig,&sk,cache),"free finger sample missing");
+            auto reference=palette;
+            const XMVECTOR directions[]={XMVectorSet(0,0,1,0),XMVectorSet(0,0,-1,0),
+                XMVectorSet(0,1,0,0),XMVectorSet(0,-1,0,0)};
+            float initialGaps[4];
+            for(int n=0;n<4;n++)initialGaps[n]=clearance(directions[n]);
+            cache.restore(actor,&sk);rig.squeeze[h]=float(1-closing);
+            check(applyHands(rig,&sk,cache),"alternative finger pose missing");
+            float blocked=0,clear=-1;
+            XMVECTOR normal=XMVectorZero();
+            for(int n=0;n<4;n++){
+                float candidate=clearance(directions[n]);
+                if(candidate-initialGaps[n]>clear-blocked){
+                    blocked=initialGaps[n];clear=candidate;normal=directions[n];
+                }
+            }
+            cache.restore(actor,&sk);
+            check(clear>blocked+.007f,"plane fixture did not separate the two finger poses");
+            int id=5*h+2;
+            float plane=(clear+blocked)*.5f-.006f;
+            XMStoreFloat4(&rig.planes[id],XMVectorSetW(normal,plane));
+            rig.surfaceMask=1u<<id;rig.squeeze[h]=float(closing);
+            check(applyHands(rig,&sk,cache),"single-digit contact draw missing");
+            check(clearance(normal)>=plane+.004f,"finger remained inside a reachable contact plane");
+            check(same(palette[wrist],initial[wrist]) && same(palette[mid+5],reference[mid+5]),
+                  "finger contact displaced the wrist or an adjacent finger");
+            cache.restore(actor,&sk);
+        }
+        rig.squeeze[h]=0;rig.surfaceMask=0;
+    }
+    std::puts("PASS mirrored finger response against a plane with and without grip");
+    rig.foot=false;
+    std::puts("PASS independent on-foot grip, drawn fingertip readback and full release");
     rig.hasRest=true;
     Binding fitted;
     for(int h=0;h<2;++h){

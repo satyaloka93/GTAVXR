@@ -1,4 +1,5 @@
 // Actual Session capture/storage/cleanup; included by CPU service doubles too.
+    int loggedWorldSharpness=-1;
     bool previousFlat=false; // the last captured eye 0 was a pause/scope panel frame (diagnostic)
     // 167-neural B2: with the chain the world eye arrives at the render size and leaves at the swapchain (output) size
     bool compatible(const D3D11_TEXTURE2D_DESC&d)const {return eyeChain.active()?shaped(d,eyeChain.render_width(),eyeChain.render_height()):shaped(d,width,height);}
@@ -49,10 +50,18 @@
             ComPtr<ID3D11Device> target_device;target->GetDevice(&target_device);demand(target_device.Get()==device.Get(),"XR_TARGET_DEVICE");
             perf147.gpu(context.Get(),flat?"flat_copy":theatre.active?"theatre_screen":"eye_copy",int(e),flat?0:-1,[&](){
                 // Theatre frame: the eye image shows the screen with this eye's cutscene picture on it.
+                if(e==0)eyeChain.sharpness=flat||theatre.active ? 0.f : gx_graphics::percent().load(std::memory_order_relaxed)*.01f;
                 if(!flat&&theatre.active)theatre_capture(e,gen,source,target);
                 else if(!flat&&eyeChain.active())present_eye(e,gen,source,target);
-                else swap_copy(target,source,0,0,nullptr,false,!flat&&steamVrInput);
+                else swap_copy(target,source,0,0,nullptr,false,!flat&&steamVrInput,eyeChain.sharpness);
             });
+            if(e==1&&!flat&&!theatre.active){
+                const int percent=int(eyeChain.sharpness*100.f+.5f);
+                if(percent!=loggedWorldSharpness){
+                    log("WORLD_SHARPNESS percent="+std::to_string(percent)+" target="+std::to_string(d.Width)+"x"+std::to_string(d.Height));
+                    loggedWorldSharpness=percent;
+                }
+            }
             if(!flat&&!theatre.discard&&steamVrInput&&worldProbePairs<6&&(worldProbePairs==0||frame%120==0)){
                 worldProbe[e].Queue(device.Get(),context.Get(),source,target,true,frame,generation);
                 if(e==1)++worldProbePairs;

@@ -30,6 +30,16 @@ replace_once("IL_00ae:  stloc.3\n      IL_00af:  ldloc.3\n      IL_00b0:  brfals
       IL_00af:  ldloc.3
       IL_00b0:  brfalse.s  IL_00bd""")
 
+selection = "IL_0000:  newobj     instance void GtavxrSuite.PlaySession/'<>c__DisplayClass23'::.ctor()"
+replace_once(selection, """IL_0000: ldarg.2
+    ldarg.3
+    ldarg.0
+    ldfld class GtavxrSuite.Blobs GtavxrSuite.PlaySession::blobs
+    ldarg.0
+    ldfld class GtavxrSuite.Env GtavxrSuite.PlaySession::env
+    call void GtavxrSuite.Psvr2Release::ApplyMvgaGraphics(class GtavxrSuite.VersionManifest, class [mscorlib]System.Collections.Generic.List`1<class GtavxrSuite.ModManifest>, class GtavxrSuite.Blobs, class GtavxrSuite.Env)
+    """ + selection.split(":  ",1)[1])
+
 resources = ("gtavxr_native_openxr.dll", "gtavxr_trainer.dll", "GtavxrPsvr2Crouch.dll")
 replace_once(".module GTAVXR.exe", "".join(".mresource public GtavxrSuite.Psvr2." + r + "\n{\n}\n" for r in resources) + ".module GTAVXR.exe")
 replace_once("IL_06b5:  callvirt   instance void GtavxrSuite.SessionRecord::set_script_host(bool)",

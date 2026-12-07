@@ -17,6 +17,30 @@ class TestPortSession {
         try { return typeof(PlaySession).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance).Invoke(session,args); }
         catch (TargetInvocationException e) { throw e.InnerException; }
     }
+    static void CheckMvgaSizes(Env env, Blobs blobs, PlaySession session, VersionManifest version) {
+        string[] names={"hbaosettings.xml","visualsettings.dat","timecycle/timecycle_mods_1.xml"};
+        string[] hashes={"2A52B04652DC0F49AE6694DD3C9EDF6E94DC8779302BF60ABA748BCA086356FF",
+            "8CEE86C3092D7A486EC22B72B09F60ED30C5D54E6F727D0153F77611A17AF76B",
+            "C4562078B4F796A41648422840A47FDFA76E00442977CC232B217BCAA35971FE"};
+        int[] sizes={628,43930,411818};
+        var originals=new List<FileRef>();
+        string input=Path.Combine(env.DataRoot,"sample-data");
+        var index=Path.Combine(env.DataRoot,"mvga-graphics-v1.json");
+        for(int i=0;i<names.Length;++i)originals.Add(new FileRef { path="gtavxr_mvga147/common/data/"+names[i],sha256=hashes[i],bytes=sizes[i] });
+        foreach(bool incompatible in new[]{true,false}){
+            var refs=new List<FileRef>();
+            for(int i=0;i<sizes.Length;++i){
+                File.WriteAllBytes(input,new byte[sizes[i]+(incompatible&&i==2 ? 1 : 0)]);
+                refs.Add(blobs.PutFile(input,originals[i].path));
+            }
+            Json.Atomic(index,refs);
+            var mod=new ModManifest { id="mvga-2-65-vr",kind="mvga-native",files=originals };
+            Call(session,"BuildSelection",new Profile(),version,new List<ModManifest>{mod},null);
+            Check(mod.files.Select(f=>f.sha256).SequenceEqual((incompatible?originals:refs).Select(f=>f.sha256)),"MVGA selection must respect all native spans");
+        }
+        File.Delete(index);
+        Console.WriteLine("PASS native MVGA sizes and all-or-nothing fallback");
+    }
     static void Main(string[] args) {
         var env = Env.ForFixture(args[0]);
         var blobs = new Blobs(env);
@@ -24,6 +48,7 @@ class TestPortSession {
         var version = new VersionManifest { id="gtavxr-1-0-5", embedded_release=true, script_host="switch",
             script_host_arg="-gtavxrScriptHost", runtime=new List<FileRef>(), files=new List<FileRef>(),
             neural=new NeuralContract(), launch=new LaunchContract {exe="Fixture.exe",args=new List<string>()} };
+        CheckMvgaSizes(env,blobs,session,version);
         var assembly = typeof(PlaySession).Assembly;
         var stock = Path.Combine(env.DataRoot,"runtime",version.id);
         using (var stream=assembly.GetManifestResourceStream("GtavxrSuite.Distribution.Bundle"))
@@ -56,7 +81,7 @@ class TestPortSession {
             string settings="[VR]\r\nbutton_map_foot165="+(legacy ? "82" : "0")+"\r\n[Graphics]\r\nupscale=1";
             File.WriteAllText(r.vr_settings,settings);
             Call(session,"StageScripts",r,profile,version,mods);
-            Check(r.scripts_placed.Count==1 && SafeFs.Hash(Path.Combine(retail,Rider))=="C64C3A88BFCED13F239CEC2D9FFC9313384BF52762727FECDB567E70EEE5B163","rider staging");
+            Check(r.scripts_placed.Count==1 && SafeFs.Hash(Path.Combine(retail,Rider))=="B319B0C68D7360E44ACC3CB912919BA38084281E78E89DDFC2B53BEBFDA6B5E2","rider staging");
             ProcessStartInfo launch=null;
             session.Starter=info=>{launch=info;throw new OperationCanceledException("captured");};
             try { Call(session,"Launch",r,profile,version,mods,null); } catch(OperationCanceledException) {}
@@ -73,8 +98,8 @@ class TestPortSession {
             Check(vars["GTAVXR_SCRIPTS_PATH"]==r.scripts_host && File.Exists(Path.Combine(r.scripts_host,"ScriptHookVDotNet3.dll")),"script host session");
             Check(vars["GTAVXR_DLSS_DIR"]==r.dlss_dir && vars["CHEEKY_OPENXR_LAYER_DISABLE"]=="1","launch environment");
             string bridge=vars["GTAVXR_BRIDGE_PATH"], folder=Path.GetDirectoryName(bridge);
-            Check(SafeFs.Hash(bridge)=="D8118F4A62DF78F19E2B52CC8274509A0EF191B1F3C37CAB295821EEA3A67AF7","bridge");
-            Check(SafeFs.Hash(Path.Combine(folder,Trainer))=="DD9461560FA97615DBF51CBDDD2EFE54C047EE9293A0DD04ACCD37F4B1299987","trainer");
+            Check(SafeFs.Hash(bridge)=="523E87C0A47959C09B14A6EE8F0AB405914D758C5B36C575E3F3C4D897C7BF71","bridge");
+            Check(SafeFs.Hash(Path.Combine(folder,Trainer))=="B02F4EA5A49780C459C81CD91E0FB4FE64C03307FC3D9433BC2B440B114242F5","trainer");
             Check(File.Exists(vars["GTAVXR_LOADER_PATH"]) && File.Exists(Path.Combine(folder,"GTAVXRHost.dll")),"runtime companions");
             Check(SafeFs.Hash(Path.Combine(stock,Bridge))=="72BE2E090D0423D2EB446F38868E71A395BB164EEA87F9D75CC4EA15DA0A7517","stock bridge");
             Check(SafeFs.Hash(Path.Combine(stock,Trainer))=="DDB783DD8ECA25E23D440EA9419B4A82377150BA92F2FCA78B95625E6DA71483","stock trainer");

@@ -78,7 +78,7 @@ enum Page { Main=0,PlayerPage=1,CashCharacters=2,CashMichael=3,CashFranklin=4,Ca
  WeaponIndivsPage=71,WeaponCategoryPage=72,WeaponItemPage=73,WeaponModsPage=74,WeaponParachutePage=75,WeaponSmokePage=76,
  WeaponFavouritesPage=77,WeaponLoadoutsPage=78,WeaponLoadoutPage=79,WeaponLaserPage=80,WeaponLaserColourPage=81,TeleportBlipsPage=82
 #ifdef GTAVXR_PSVR2_TRAINER
- ,BikeSettingsPage=83
+ ,BikeSettingsPage=83,GraphicsSettingsPage=84
 #endif
  };
 static unsigned modelGroup=0;
@@ -321,6 +321,25 @@ static bool cloningPage(void*,Transport&m){
 static bool releaseClonesOnClose(void*){const bool stopped=abilities.release();const bool released=clones.release();
  vehicleSpawner.suspend();weaponOptions.suspend();teleportPages.suspend();const bool vehicle=vehicleOptions.release();return stopped&&released&&vehicle;}
 #ifdef GTAVXR_PSVR2_TRAINER
+static bool graphicsSettingsPage(void*,Transport&m){
+ m.setTitle("Graphics");
+ const auto bridge=GetModuleHandleW(L"gtavxr_native_openxr.dll");
+ using Configure=int (__cdecl*)(int);
+ const auto configure=bridge ? reinterpret_cast<Configure>(GetProcAddress(bridge,"GtavxrCasSharpness1")) : nullptr;
+ int value=configure ? configure(-1) : -1;
+ const bool selected=m.add("CAS Sharpness",NumberRow,(value<0 ? std::string("Unavailable") : std::to_string(value)+"%").c_str(),-1,0,Psvr2Setting);
+ m.description("Sharpens the world in both eyes after upscaling. Set to 0% to turn it off.");
+ if(value>=0){
+  if(selected && (m.event()==Left || m.event()==Right)){
+   const int next=std::clamp(value+(m.event()==Right ? 5 : -5),0,100);
+   if(next!=value && configure(next)==next)value=next;
+   else if(next!=value)showActionMessage("Could not save graphics settings.");
+   m.rows.back().value=std::to_string(value)+"%";
+  }
+  m.rows.back().slider=value*.01f;
+ }
+ return true;
+}
 static bool bikeSettingsPage(void*,Transport&m){
  static Psvr2Settings settings;
  if(!settings.draw(m))showActionMessage("Could not save the bike setting.");
@@ -330,6 +349,7 @@ static bool bikeSettingsPage(void*,Transport&m){
 static bool settingsPage(void*,Transport&m){
  const SettingsPageResult result=sharedAppearancePage(m,appearance);dirty=dirty||result.changed;
 #ifdef GTAVXR_PSVR2_TRAINER
+ m.add("Graphics",ActionRow,"",GraphicsSettingsPage,0,Psvr2Setting);
  m.add("Bike & Vehicle Settings",ActionRow,"",BikeSettingsPage,0,Psvr2Setting);
  Psvr2Settings::testPicture(m);
 #endif
@@ -351,6 +371,7 @@ static bool colourPage(void*,Transport&m){dirty=sharedColourPage(m,style,colourR
 static bool registerPages(){
  if(registered)return true;const PageRegistration entries[]={
 #ifdef GTAVXR_PSVR2_TRAINER
+  {GraphicsSettingsPage,"SETTINGS_PSVR2_GRAPHICS",graphicsSettingsPage},
   {BikeSettingsPage,"SETTINGS_PSVR2_BIKE",bikeSettingsPage},
 #endif
   {Main,"MAINMENU",mainPage},{PlayerPage,"PLAYEROPS",playerPage},{CashCharacters,"SPSTATMANAGER",cashCharacters},

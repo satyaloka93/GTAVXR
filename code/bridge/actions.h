@@ -47,7 +47,7 @@ class Actions {
     XrPath hands[2]{};
     XrAction stick{},trigger{},grip{},primary{},secondary{},click{},menu{},secondaryTouch{},dpadShift{};
     XrAction gripPose{},aimPose{};XrSpace gripSpaces[2]{},aimSpaces[2]{};bool synced=false;
-    uint64_t pulseUntil[2]{},nextAudio[2]{},recoilUntil[2]{};
+    uint64_t meleeMotionUntil[2]{},nextMotion[2]{},pulseUntil[2]{},nextAudio[2]{},recoilUntil[2]{};
     XrAction rumble{};bool rumbling[2]={false,false};
     XrAction eyeGaze{};XrSpace eyeGazeSpace{}; // XR_EXT_eye_gaze_interaction, only when the instance enabled it
     gx_haptic::HapticPublication hapticPublication;
@@ -156,10 +156,10 @@ public:
         GxInput out{};out.size=sizeof(out);out.version=1;out.sequence=++sequence;
         synced=false;leftMenuAvailable=leftMenuDown=false;
         activeMask=triggerActive=gripActive=stickActive=0;modifierActive=false;
-        if(!running||!focused){stop_rumble();return out;}
+        if(!running||!focused){remap.reset();stop_rumble();return out;}
         XrActiveActionSet active{set,XR_NULL_PATH};XrActionsSyncInfo s{XR_TYPE_ACTIONS_SYNC_INFO};
         s.countActiveActionSets=1;s.activeActionSets=&active;
-        const auto r=sync(session,&s);if(r==XR_SESSION_NOT_FOCUSED){stop_rumble();return out;}ok(r,"Sync");
+        const auto r=sync(session,&s);if(r==XR_SESSION_NOT_FOCUSED){remap.reset();stop_rumble();return out;}ok(r,"Sync");
         synced=true;
         unsigned clickHands=0;bool leftTouch=false;
         for(unsigned h=0;h<2;++h){
@@ -183,8 +183,8 @@ public:
         }
         physicalNew=out.buttons&~physicalSeen;physicalSeen|=out.buttons;
         modifierNew=leftTouch&&!modifierSeen;modifierSeen|=leftTouch;
-        modifierActive=leftTouch;
-        remap.apply(out,psvr2,leftTouch,clickHands,questTouch()); // see psvr2_input.h
+        remap.apply(out,psvr2,leftTouch,clickHands,questTouch(),gameplay && (stickActive&2u));
+        modifierActive=leftTouch || remap.clickShift; // see psvr2_input.h
         activeMask=out.active_hands;return out;
     }
     bool native_rumble(float heavy,float light){
@@ -203,7 +203,7 @@ public:
             const float value=synced&&(activeMask&(1u<<h))?amplitude[h]:0.f;
             if(!session||!rumble||!applyHaptic||!stopHaptic)continue;
             XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};info.action=rumble;info.subactionPath=hands[h];
-            if(synced && (activeMask&(1u<<h)) && now<recoilUntil[h])continue;
+            if(synced && (activeMask&(1u<<h)) && (now<recoilUntil[h] || now<meleeMotionUntil[h]))continue;
             if(frequency && synced && (activeMask&(1u<<h)) &&
                (now<pulseUntil[h] || (value>0 && now<nextAudio[h])))continue;
             if(value>0){
@@ -234,8 +234,7 @@ public:
         }
     }
     bool weapon_pulse(unsigned hand,unsigned family,float gain,uint64_t now,bool support=false){
-        if(hand>1 || family<1 || family>3 || !synced || !(activeMask&(1u<<hand)) ||
-           !session || !rumble || !applyHaptic || gain<=0)return false;
+        if(family<1 || family>3 || gain<=0)return false;
         const float strength[]={.67f,.85f,1.f};
         const unsigned normalMs[]={26,40,58},maximumMs[]={46,76,100};
         // OpenXR tops out at 1.0 amplitude. Give the upper setting a longer kick
@@ -243,13 +242,38 @@ public:
         float high=std::clamp(3.f*(gain-1.f),0.f,1.f);
         float amplitude=gain<=1.f ? strength[family-1]*gain : strength[family-1]+(1-strength[family-1])*high;
         float ms=gain<=1.f ? normalMs[family-1]*gain : normalMs[family-1]+(maximumMs[family-1]-normalMs[family-1])*high;
-        unsigned durationMs=unsigned(std::lround(ms*(support ? .75f : 1.f)));
+        return hand_impulse(hand,amplitude*(support ? .55f : 1.f),ms*(support ? .75f : 1.f),now);
+    }
+    bool melee_motion(unsigned hand,float speed,float gain,uint64_t now){
+        if(hand>1 || speed<=.35f || gain<=0 || now<recoilUntil[hand] || now<nextMotion[hand])return false;
+        // Renew a short envelope before it expires so speed changes are felt during the stroke.
+        const float level=std::clamp(1.5f*gain,0.f,2.f);
+        const float motion=std::clamp((speed-.35f)/2.65f,0.f,1.f);
+        const float amplitude=(.18f+.47f*motion)*(std::min(1.f,level)+.37f*std::max(0.f,level-1.f));
+        if(!hand_impulse(hand,amplitude,44.f,now,true))return false;
+        nextMotion[hand]=now+22;
+        return true;
+    }
+    bool melee_impact(unsigned hand,float gain,uint64_t now){
+        if(gain<=0)return false;
+        const float level=std::clamp(1.5f*gain,0.f,2.f);
+        // The attack ends quickly. Reserve the following silence so swing or pad
+        // feedback cannot turn the contact back into a continuous vibration.
+        const float duration=18.f+8.f*level;
+        if(!hand_impulse(hand,level,duration,now,false,160.f))return false;
+        recoilUntil[hand]+=58;
+        return true;
+    }
+    bool hand_impulse(unsigned hand,float amplitude,float ms,uint64_t now,bool motion=false,float hz=XR_FREQUENCY_UNSPECIFIED){
+        if(hand>1 || !synced || !(activeMask&(1u<<hand)) || !session || !rumble || !applyHaptic)return false;
+        unsigned durationMs=unsigned(std::lround(ms));
         XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};info.action=rumble;info.subactionPath=hands[hand];
         XrHapticVibration v{XR_TYPE_HAPTIC_VIBRATION};
-        v.amplitude=gx_haptic::bound(amplitude*(support ? .55f : 1.f));
-        v.duration=durationMs*1000000LL;v.frequency=XR_FREQUENCY_UNSPECIFIED;
+        v.amplitude=gx_haptic::bound(amplitude);
+        v.duration=durationMs*1000000LL;v.frequency=hz;
         if(applyHaptic(session,&info,reinterpret_cast<const XrHapticBaseHeader*>(&v))!=XR_SUCCESS)return false;
-        recoilUntil[hand]=now+durationMs;
+        if(motion)meleeMotionUntil[hand]=now+durationMs;
+        else{recoilUntil[hand]=now+durationMs;meleeMotionUntil[hand]=0;}
         rumbling[hand]=true;
         hapticPublication.stopped(hand); // the previous continuous command was replaced
         return true;
@@ -262,7 +286,7 @@ public:
             if(!synced||!(activeMask&(1u<<h)))continue;
             if(!session||!rumble||!applyHaptic||!stopHaptic){accepted=false;continue;}
             const uint64_t issuedAt=GetTickCount64();
-            if(issuedAt<recoilUntil[h])continue;
+            if(issuedAt<recoilUntil[h] || issuedAt<meleeMotionUntil[h])continue;
             if(!hapticPublication.known(h,issuedAt)){accepted=false;continue;}
             if(hapticPublication.covers(h,amplitude[h],issuedAt))continue;
             XrHapticActionInfo info={};info.type=XR_TYPE_HAPTIC_ACTION_INFO;info.action=rumble;info.subactionPath=hands[h];
@@ -309,7 +333,7 @@ public:
         }
         return out;
     }
-    void stop_rumble(){synced=false;activeMask=0;recoilUntil[0]=recoilUntil[1]=0;native_rumble(0,0);}
+    void stop_rumble(){synced=false;activeMask=0;recoilUntil[0]=recoilUntil[1]=meleeMotionUntil[0]=meleeMotionUntil[1]=nextMotion[0]=nextMotion[1]=0;native_rumble(0,0);}
     // Eye gaze pose in base at time. active = the runtime reports an eye tracker bound; valid = a usable orientation.
     bool locate_gaze(XrSpace base,XrTime time,XrPosef&out,bool&active){
         active=false;if(!synced||!eyeGazeSpace||!base||time<=0)return false;

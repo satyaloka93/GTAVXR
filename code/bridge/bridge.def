@@ -66,3 +66,16 @@ EXPORTS
     GtavxrPhoneDriveStick1 @65
     GtavxrBikePhone1 @66
     GtavxrBikeHandsetState1 @68
+
+    GtavxrReadPedHands1 @69
+    GtavxrSetPedHands1 @70
+    GtavxrFootSqueeze1 @71
+    GtavxrCharacterWheelAxes1 @72
+    GtavxrPalmImpact1 @73
+    GtavxrReadMeleeAudio1 @74
+    GtavxrScopedCameraFov1 @75
+    GtavxrMeleeSwingHaptic1 @76
+    GtavxrShotgunLight1 @77
+    GtavxrWeaponSupportHand1 @78
+    GtavxrPedDamageImpact1 @79
+    GtavxrCasSharpness1 @80

@@ -75,7 +75,7 @@ inline Item targetItem(const Item&context,const char*route){
 }
 inline Decision routeDecision(Origin origin,const char*route){
 #ifdef GTAVXR_PSVR2_TRAINER
- if(origin==Settings&&routeIs(route,"SETTINGS_PSVR2_BIKE"))return Keep;
+ if(origin==Settings&&(routeIs(route,"SETTINGS_PSVR2_BIKE")||routeIs(route,"SETTINGS_PSVR2_GRAPHICS")))return Keep;
 #endif
  if(origin==Settings&&!routeIs(route,"SETTINGS")&&!routeIs(route,"SETTINGS_LANGUAGE")&&
     !routeStarts(route,"SETTINGS_THEMES")&&!routeStarts(route,"SETTINGS_COLOURS"))return ExcludeSection;

@@ -55,7 +55,7 @@ cbuffer Blit : register(b0)
     float2 DstOrigin;  // viewport top-left in the target (SV_Position includes it)
     float2 DstSize;    // viewport size
     uint Flags;        // bit0 bilinear (else exact Load), bit1 linearize (sRGB target view of display-encoded data), bit2 opaque
-    uint BlitPad;
+    float Sharpness;
 };
 Texture2D<float4> Source : register(t0);
 SamplerState Linear : register(s0);
@@ -69,7 +69,13 @@ float3 ToLinear(float3 c)
 {
     return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
 }
-float4 PsBlit(float4 p : SV_Position) : SV_Target
+// Five-tap sharpen-only CAS, evaluated in linear light. Fade the kernel to identity at zero.
+float3 Neighbor(float2 pixel)
+{
+    float2 q = clamp(pixel, SrcRect.xy + 0.5, SrcRect.xy + SrcRect.zw - 0.5);
+    return ToLinear(saturate(Source.SampleLevel(Linear, q / SrcSize, 0).rgb));
+}
+float4 ReadBlit(float4 p)
 {
     const float2 local = p.xy - DstOrigin;
     float4 c;
@@ -77,8 +83,45 @@ float4 PsBlit(float4 p : SV_Position) : SV_Target
         c = Source.SampleLevel(Linear, (SrcRect.xy + local / DstSize * SrcRect.zw) / SrcSize, 0);
     else
         c = Source.Load(int3(int2(local) + int2(SrcRect.xy), 0));
+    return c;
+}
+float4 PsBlit(float4 p : SV_Position) : SV_Target
+{
+    float4 c = ReadBlit(p);
     if (Flags & 2)
         c.rgb = ToLinear(saturate(c.rgb));
+    if (Flags & 4)
+        c.a = 1;
+    return c;
+}
+float4 PsCas(float4 p : SV_Position) : SV_Target
+{
+    const float2 local = p.xy - DstOrigin;
+    float4 c = ReadBlit(p);
+    float3 n, s, w, e;
+    if (Flags & 1)
+    {
+        float2 pixel = SrcRect.xy + local / DstSize * SrcRect.zw;
+        n = Neighbor(pixel + float2(0,-1)); s = Neighbor(pixel + float2(0,1));
+        w = Neighbor(pixel + float2(-1,0)); e = Neighbor(pixel + float2(1,0));
+    }
+    else
+    {
+        // A reconstructed eye maps one texel to one output pixel. Respect cropped source rectangles.
+        int2 first = int2(SrcRect.xy), last = first + int2(SrcRect.zw) - 1;
+        int2 at = first + int2(local);
+        n = ToLinear(saturate(Source.Load(int3(at.x, max(first.y, at.y-1), 0)).rgb));
+        s = ToLinear(saturate(Source.Load(int3(at.x, min(last.y, at.y+1), 0)).rgb));
+        w = ToLinear(saturate(Source.Load(int3(max(first.x, at.x-1), at.y, 0)).rgb));
+        e = ToLinear(saturate(Source.Load(int3(min(last.x, at.x+1), at.y, 0)).rgb));
+    }
+    float3 center = ToLinear(saturate(c.rgb));
+    float3 lo = min(center, min(min(n,s),min(w,e)));
+    float3 hi = max(center, max(max(n,s),max(w,e)));
+    // Ramp smoothly from bypass, then use the full adaptive kernel through the upper half.
+    float3 weight = -saturate(2*Sharpness) * sqrt(saturate(min(lo, 1-hi) / max(hi, 1e-5))) / lerp(8,5,Sharpness);
+    float3 rgb = saturate((center + weight * (n+s+w+e)) / (1+4*weight));
+    c.rgb = (Flags & 2) ? rgb : (rgb <= 0.0031308 ? rgb*12.92 : 1.055*pow(rgb,1.0/2.4)-0.055);
     if (Flags & 4)
         c.a = 1;
     return c;

@@ -11,7 +11,12 @@ struct HandRig {
     unsigned approachMask=0;
     uint64_t approachTick=0;
     float error[2]{};
-    bool carWheel=false,weapon=false;
+    bool carWheel=false,weapon=false,foot=false;
+    int supportSide=-1,compactWeapon=0;
+    XMFLOAT3 supportPalm{},supportForward{},supportUp{};
+    uint64_t compactDraw=0;float compactError=0;
+    unsigned surfaceMask=0; XMFLOAT4 planes[10]{};
+    float squeeze[2]{},drawSpan[2]{}; XMFLOAT3 drawOffsets[2][6]{},probeOffsets[2][5]{};uint64_t drawTick=0;
     XMFLOAT3 wheelPivot{},wheelAxis{},wheelUp{};
     bool observePalms=false;
     unsigned freePalmMask=0;
@@ -116,6 +121,7 @@ bool applyHands(HandRig& rig,Skeleton* live,SavedPalette& out,const Binding* bod
     auto pt=[&](int j){return matrix(j).r[3];};
     XMMATRIX transforms[handBones];
     bool edit[handBones]{};
+    XMVECTOR compactGoal=XMVectorZero();bool compactSolved=false;
     XMMATRIX trunk=XMMatrixIdentity();
     if(rig.observePalms){
         rig.freePalmMask=0;
@@ -135,12 +141,144 @@ bool applyHands(HandRig& rig,Skeleton* live,SavedPalette& out,const Binding* bod
         }
     }
     bool straighten=!rig.carWheel && limitForwardLean(rig,*live,trunk);
+    XMVECTOR footTips[2][5];
     unsigned measured=0;
     for(int h=0;h<2;++h){
         int base=h*sideBones;
         auto wrist=pt(base+2),shoulder=pt(base),target=wrist,end=wrist;
         const bool held=(rig.held&(1u<<h))!=0;
 
+        if(rig.supportSide>=0){
+            if(h!=rig.supportSide)continue;
+            // Build the basis from the drawn knuckles so different ped wrist bind axes
+            // produce the same palm direction. Keep the current finger articulation.
+            auto mid=pt(base+9),across=pt(base+6)-pt(base+15);
+            auto palm=(wrist+mid)*.5f,along=mid-wrist;
+            if(length3(along)<.025f || length3(across)<.022f)continue;
+            along=XMVector3Normalize(along);
+            across-=along*dot3(along,across);
+            if(length3(across)<.012f)continue;
+            across=XMVector3Normalize(across);
+            auto forward=XMLoadFloat3(&rig.supportForward),up=XMLoadFloat3(&rig.supportUp);
+            auto dest=pt((1-h)*sideBones+2)+XMLoadFloat3(&rig.supportPalm);
+            const auto centre=dest;
+            const auto outward=XMVector3Cross(forward,up)*(h==0?-1.f:1.f);
+            float radius=rig.compactWeapon==1?.035f:.039f;
+            if(rig.compactWeapon){
+                if(rig.compactWeapon==1){
+                    // The primary middle/ring/little fingers share the grip. Place the
+                    // support palm outside their drawn knuckles, including skin thickness.
+                    int primary=(1-h)*sideBones;
+                    for(int j=9;j<18;++j){
+                        float extent=dot3(pt(primary+j)-centre,outward);
+                        if(extent>.0f && extent<.065f)radius=std::max(radius,extent+.012f);
+                    }
+                }
+                dest=centre+outward*radius-forward*.026f;
+            }
+            if(length3(dest-palm)>.45f)continue;
+            const XMMATRIX from(along,across,XMVector3Cross(along,across),XMVectorSet(0,0,0,1));
+            const XMMATRIX to(forward,up,XMVector3Cross(forward,up),XMVectorSet(0,0,0,1));
+            auto grasp=XMMatrixTranslationFromVector(-palm)*XMMatrixTranspose(from)*to*XMMatrixTranslationFromVector(dest);
+            target=XMVector3TransformCoord(wrist,grasp);
+            if(!bendArm(shoulder,pt(base+1),wrist,shoulder,target,transforms[base],transforms[base+1],false,end))continue;
+            grasp*=XMMatrixTranslationFromVector(end-target);
+            edit[base]=edit[base+1]=true;
+            for(int j=base+2;j<base+sideBones;++j){transforms[j]=grasp;edit[j]=true;}
+            if(rig.compactWeapon){
+                compactGoal=dest;compactSolved=true;
+                // Fit each phalanx on the rim in the final draw pose. Segment lengths
+                // come from this skeleton. The thumb stays on the near side.
+                for(int d=0;d<5;++d){
+                    const int first=base+3+3*d;
+                    auto anchor=XMVector3TransformCoord(pt(first),grasp);
+                    for(int k=0;k<3;++k){
+                        const int j=first+k;
+                        auto p=XMVector3TransformCoord(pt(j),grasp);
+                        auto q=XMVector3TransformCoord(k<2?pt(j+1):pt(j)+(pt(j)-pt(j-1))*.65f,grasp);
+                        float len=length3(q-p);
+                        if(!(len>.002f && len<.085f))break;
+                        auto dir=q-p;
+                        if(!d){
+                            auto endpoint=anchor+dir;
+                            dir+=outward*std::max(0.f,radius-dot3(endpoint-centre,outward));
+                        }else{
+                            auto radial=anchor-centre-up*dot3(anchor-centre,up);
+                            const float dist=length3(radial);
+                            if(dist<.003f)break;
+                            radial/=dist;
+                            auto tangent=XMVector3Cross(up,radial)*(h==0?-1.f:1.f);
+                            const float cosine=std::clamp((dist*dist+radius*radius-len*len)/(2.f*dist*radius),-1.f,1.f);
+                            auto goal=radial*(radius*cosine)+tangent*(radius*std::sqrt(std::max(0.f,1.f-cosine*cosine)));
+                            dir=goal-radial*dist;
+                        }
+                        if(length3(dir)<.001f)break;
+                        auto next=anchor+XMVector3Normalize(dir)*len;
+                        transforms[j]=grasp*moveSegment(p,q,anchor,next);
+                        anchor=next;
+                    }
+                }
+            }
+            continue;
+        }
+        if(rig.foot){
+            for(int d=0;d<5;d++){
+                int j=base+3+d*3;
+                footTips[h][d]=pt(j+2)+(pt(j+2)-pt(j+1))*.65f;
+                XMStoreFloat3(&rig.probeOffsets[h][d],footTips[h][d]-wrist);
+            }
+            auto across=pt(base+15)-pt(base+6);
+            if(length3(across)<.025f)continue;
+            auto fingerAxis=XMVector3Normalize(across)*(h==0 ? 1.f : -1.f);
+            for(int digit=0;digit<5;++digit){
+                const int id=h*5+digit,first=base+3+digit*3;
+                const bool contact=(rig.surfaceMask&(1u<<id))!=0;
+                if(!contact && (!digit || rig.squeeze[h]<.02f))continue;
+                auto axis=fingerAxis;
+                if(digit==0){
+                    axis=XMVector3Cross(pt(first+2)-pt(first),pt(base+9)-pt(first));
+                    if(length3(axis)<.0001f)continue;
+                    axis=XMVector3Normalize(axis);
+                }
+                const auto proximal=pt(first),middle=pt(first+1),distal=pt(first+2);
+                const auto tip=distal+(distal-middle)*.65f;
+                const auto plane=XMLoadFloat4(&rig.planes[id]);
+                const float requested=rig.squeeze[h]*(digit==1?.48f:digit==0?.55f:1.f);
+                auto pose=[&](float curl,bool publish){
+                    auto change=XMMatrixIdentity();
+                    float gap=1.f;
+                    for(int k=0;k<3;k++){
+                        const auto pivot=k==0?proximal:k==1?middle:distal;
+                        change=XMMatrixTranslationFromVector(-pivot)*XMMatrixRotationAxis(axis,curl*(k==0?.88f:k==1?1.05f:.62f))*
+                            XMMatrixTranslationFromVector(pivot)*change;
+                        if(publish){transforms[first+k]=change;edit[first+k]=true;}
+                        if(contact){
+                            auto endpoint=k==0?middle:k==1?distal:tip;
+                            float clearance=dot3(plane,XMVector3TransformCoord(endpoint,change)-wrist)-rig.planes[id].w-.006f;
+                            gap=std::min(gap,clearance);
+                        }
+                    }
+                    return gap;
+                };
+                float chosen=requested;
+                if(contact){
+                    float gap=pose(requested,false);
+                    if(gap<-.001f){
+                        // Keep the closest legal pose to the tracked squeeze. If
+                        // the base joint is already inside, minimize penetration.
+                        float best=std::max(0.f,-gap);
+                        for(int step=-4;step<=16;step++){
+                            float trial=step/16.f;
+                            float score=std::max(0.f,-pose(trial,false))+.0008f*std::abs(trial-requested);
+                            if(score<best){best=score;chosen=trial;}
+                        }
+                    }
+                }
+                pose(chosen,true);
+                footTips[h][digit]=XMVector3TransformCoord(tip,transforms[first+2]);
+            }
+            continue;
+        }
         if(rig.carWheel){
             // The original render pass just placed the fingers around this
             // model's animated rim. Slide that complete grasp along the rim.
@@ -256,12 +394,30 @@ bool applyHands(HandRig& rig,Skeleton* live,SavedPalette& out,const Binding* bod
         for(int r=0;r<4;++r)dst.m[r][3]=src.m[r][3];
     }
     for(int i=0;i<rig.count;++i)if(out.changed[i])live->global[i]=out.after[i];
+    if(compactSolved){
+        int base=sideBones*rig.supportSide;
+        rig.compactError=length3((pt(base+2)+pt(base+9))*.5f-compactGoal);
+        rig.compactDraw=GetTickCount64();
+    }
     out.ped=rig.ped;out.skeleton=live;out.layout=live->layout;out.palette=live->global;out.count=rig.count;
     // Read the actual published finger matrices, including skin-space offsets.
     for(int h=0;h<2;++h)if(measured&(1u<<h)){
         int k=h*sideBones+6;
         auto centre=(curlCenter(pt(k),pt(k+1),pt(k+2))+curlCenter(pt(k+3),pt(k+4),pt(k+5)))*.5f;
         rig.error[h]=length3(XMLoadFloat3(&rig.bars[h])-centre);
+    }
+    if(rig.foot && rig.supportSide<0){
+        rig.drawTick=GetTickCount64();
+        for(int h=0;h<2;++h){
+            int b=h*sideBones;float total=0;
+            XMStoreFloat3(&rig.drawOffsets[h][0],pt(b+6)-pt(b+2));
+            for(int d=0;d<5;d++){
+                const auto delta=footTips[h][d]-pt(b+2);
+                XMStoreFloat3(&rig.drawOffsets[h][1+d],delta);
+                total+=length3(delta);
+            }
+            rig.drawSpan[h]=total/5;
+        }
     }
     rig.measuredMask=measured;rig.measuredAt=GetTickCount64();return true;
 }

@@ -20,6 +20,6 @@ $delta = Join-Path $dest 'GTAVXR-PSVR2.delta'
 if (![GtavxrDeltaEncoder]::CreateDeltaW(1,0,0,$Upstream,$Port,$null,$null,(New-Object GtavxrDeltaEncoder+Input),[IntPtr]::Zero,0,$delta)) {
     throw (New-Object ComponentModel.Win32Exception)
 }
-@{release='1.0.5-psvr2.5'; upstream=(Get-FileHash -LiteralPath $Upstream).Hash;
+@{release='1.0.5-psvr2.6'; upstream=(Get-FileHash -LiteralPath $Upstream).Hash;
   port=(Get-FileHash -LiteralPath $Port).Hash; delta=(Get-FileHash -LiteralPath $delta).Hash} |
     ConvertTo-Json | Set-Content -Encoding ASCII -LiteralPath (Join-Path $dest 'release.json')

@@ -51,11 +51,14 @@ inline int heldHand(const Snapshot& s,const GxInput& in,unsigned triggers,unsign
     }
     return -1;
 }
-inline int sample(const Snapshot* published,const GxInput& in,unsigned triggers,unsigned grips){
+inline int sample(const Snapshot* published,const GxInput& in,unsigned triggers,unsigned grips,bool* gripBinding=nullptr){
+    if(gripBinding)*gripBinding=false;
     if(!published || (in.active_hands&3)!=3 || (in.trigger[0]<.2f && in.trigger[1]<.2f &&
        in.grip[0]<.2f && in.grip[1]<.2f))return -1;
     Snapshot copy{};SIZE_T copied=0;
     if(!ReadProcessMemory(GetCurrentProcess(),published,&copy,sizeof(copy),&copied) || copied!=sizeof(copy))return -1;
-    return heldHand(copy,in,triggers,grips);
+    const int held=heldHand(copy,in,triggers,grips);
+    if(gripBinding && held>=0)*gripBinding=copy.hands[held].input==gx_hand_context::HAND_GRIP_RELEASE;
+    return held;
 }
 }
