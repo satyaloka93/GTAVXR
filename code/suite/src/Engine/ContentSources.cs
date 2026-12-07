@@ -217,7 +217,7 @@ namespace GtavxrSuite {
             var sb=new StringBuilder(Engine).Append('\n').Append(plan.Canon).Append('\n');
             foreach(var kv in (v.retail??new Dictionary<string,string>()).OrderBy(x=>x.Key,StringComparer.Ordinal))sb.Append(kv.Key).Append('=').Append(kv.Value).Append('\n');
             foreach(string root in (v.pso_xml??new List<string>()).OrderBy(x=>x,StringComparer.Ordinal))sb.Append("pso_xml ").Append(root).Append('\n');
-            foreach(string id in plan.Sources){var m=lib.Mod(id);foreach(var f in m.files)sb.Append(id).Append(' ').Append(f.path).Append(' ').Append(f.sha256).Append('\n');}
+            foreach(string id in plan.Sources){var m=lib.Mod(id);foreach(var f in m.files)sb.Append(DriveV75.CacheSource(id,f)).Append(' ').Append(f.path).Append(' ').Append(f.sha256).Append('\n');}
             using(var h=System.Security.Cryptography.SHA256.Create())return BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()))).Replace("-","");
         }
         // The profile's content-source mods become one content-native mod (made once per distinct choice, then reused).

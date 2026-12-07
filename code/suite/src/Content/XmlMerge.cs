@@ -142,7 +142,7 @@ namespace GtavxrSuite.Content {
             applied=new List<string>();kept=new List<string>();
             var fc=UniqueFields(cur);var fm=UniqueFields(mod);var fo=orig!=null?UniqueFields(orig):new Dictionary<string,Node>();
             if(fc==null||fm==null||fo==null)return false;
-            FieldRule rule;FieldRules.TryGetValue(path,out rule);
+            FieldRule rule=DriveV75.RuleFor(path,mode);
             foreach(var t in fm){
                 string tag=t.Key;Node x=t.Value,o,c;fo.TryGetValue(tag,out o);fc.TryGetValue(tag,out c);
                 string cx=x.Canon(mode.Fold);
@@ -206,7 +206,7 @@ namespace GtavxrSuite.Content {
         public static Node MergeXml(byte[] baseBytes,IList<KeyValuePair<string,byte[]>> mods,List<Dictionary<string,object>> report){
             var b=Node.Parse(baseBytes);var orig=Node.Parse(baseBytes);
             bool gc=b.Tag=="CGameConfig"||b.Tag=="fwAllConfigs";
-            foreach(var m in mods)report.AddRange(Merge(b,Node.Parse(m.Value),m.Key,gc,orig,MergeMode.Xml));
+            foreach(var m in mods)report.AddRange(Merge(b,Node.Parse(m.Value),m.Key,gc,orig,DriveV75.ModeFor(m)));
             return b;
         }
 

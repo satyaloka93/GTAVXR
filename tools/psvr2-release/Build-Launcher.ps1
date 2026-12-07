@@ -16,7 +16,7 @@ Push-Location $lab
 try{
     & $Ildasm $stock /utf8 /nobar "/out:$lab\stock.il"
     if($LASTEXITCODE){throw 'Could not read upstream resources.'}
-    & "$framework\csc.exe" /nologo /target:library /optimize+ "/reference:$stock" "/out:$lab\helper.dll" "$root\code\suite\src\Engine\Psvr2Release.cs"
+    & "$framework\csc.exe" /nologo /target:library /optimize+ "/reference:$stock" "/out:$lab\helper.dll" "$root\code\suite\src\Engine\Psvr2Release.cs" "$root\code\suite\src\Content\DriveV75.cs"
     if($LASTEXITCODE){throw 'Suite helper compilation failed.'}
     & $Ildasm "$lab\helper.dll" /utf8 /nobar "/out:$lab\helper.il"
     if($LASTEXITCODE){throw 'Could not read the fork helper.'}

@@ -111,7 +111,7 @@ namespace GtavxrSuite.Content {
                 var m=System.Text.RegularExpressions.Regex.Match(op.Target,@"^update/x64/dlcpacks/([^/]+)/dlc\.rpf$",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 if(op.Archive==""&&m.Success)s.Packs.Add(new ModPack{Name=m.Groups[1].Value,File=op.Source});
             }
-            return s;
+            return DriveV75.SelectOperations(s);
         }
         // A mod that is only a new DLC pack (V4EVER: one dlc.rpf added to dlclist).
         public static ModSource FromPack(string id,string name,string pack,string file){
