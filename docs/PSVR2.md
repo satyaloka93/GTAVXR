@@ -5,7 +5,7 @@ GTAVXR runs on PSVR2 with the PC adapter through **SteamVR's OpenXR runtime**. I
 ## Switch between upstream 1.0.5 and the PSVR2 port
 
 1. Install official GTAVXR **1.0.5** for GTA V Legacy. Close GTA and the Suite.
-2. Extract the fork's release ZIP beside the `GTAVXR.exe` you normally open. Double-click **Switch-GTAVXR.bat** and choose **1. Use PSVR2 port**. The switcher shows the exact launcher path and active build before you choose. [Download the PSVR2 switcher](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.5)
+2. Extract the fork's release ZIP beside the `GTAVXR.exe` you normally open. Double-click **Switch-GTAVXR.bat** and choose **1. Use PSVR2 port**. The switcher shows the exact launcher path and active build before you choose. [Download the PSVR2 switcher](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.6)
 3. Start SteamVR and open your usual GTAVXR shortcut. Use your existing Suite profile and select **Play**. The matching rider loads automatically.
 4. To go back, close GTA and the Suite, run the same switcher and choose **2. Restore upstream 1.0.5**. Keep the verified `GTAVXR.upstream-1.0.5.exe.bak` beside your launcher.
 
