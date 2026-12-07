@@ -44,6 +44,8 @@ function Read-Mode {
     if ($hash -eq '22BF921C2A98B03B772AE8870FA9ACE231CF9F4B746952F741CCC4F55471D46A') { return 'PSVR2.4' }
     if ($hash -eq 'A45DDABB9AFBAD7E0322A049A7004CC187A64E5B8915294570ECAB31D08D71B9') { return 'PSVR2.5' }
     if ($hash -eq '5E71783EE3CA147975262B79674DEC324316D65AE3CF9CAC6F850656B495A9C4') { return 'PSVR2.6 preview' }
+    if ($hash -eq '1306EB1D5BBAAB79FB2DAEBD8702C47AF671BB0F0EF1212D33D31338D056851B') { return 'PSVR2.6' }
+    if ($hash -eq '2B2ACE452156450D338E30B100B88D13AA5BB13A66861ADBE60C332FA9AF59F3') { return 'DriveV preview' }
     if ($hash -eq $developmentHash) { return 'Development' }
     throw "Unrecognized launcher at $Launcher ($hash). Select upstream 1.0.5, the PSVR2 release or its supported development launcher."
 }

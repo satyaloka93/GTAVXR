@@ -56,7 +56,7 @@ namespace GtavxrSuite {
                     bool archive=Regex.IsMatch(f,@"\.(zip|rar|7z|tar|gz|tgz|xz)$",RegexOptions.IgnoreCase);
                     if(!archive){take(f,false);continue;}
                     string root=Path.Combine(scratch,"archive"+oivs.Count+"-"+packs.Count+"-"+Ids.New().Substring(0,6));Directory.CreateDirectory(root);
-                    Untar(f,root);
+                    if (!DriveV75.ExtractInstaller(f,root)) Untar(f,root);
                     foreach(string g in Directory.GetFiles(root,"*",SearchOption.AllDirectories))take(g,true);
                 }
                 var made=new List<ModManifest>();int i=0,n=oivs.Count+packs.Count;

@@ -1,5 +1,9 @@
 # Update log
 
+## 2026-12-08
+
+* Recorded [DriveV handling verification and its relationship to the seated VR stabiliser](porting/vehicle-grips-and-steering.md#distinguish-handling-changes-from-headset-motion).
+
 ## 2026-12-07
 
 * Traced the [SteamVR resolution override, DLSS input and output sizes, and CAS GPU cost](porting/diagnosing-a-vr-port.md#trace-resolution-from-the-runtime-to-the-headset).

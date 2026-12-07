@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
+using System.IO.Compression;
+using System.Net;
 
 namespace GtavxrSuite.Content {
     // The Legacy install manifest identifies the author’s four handling tables, including the three DLC overrides.
@@ -14,6 +16,67 @@ namespace GtavxrSuite.Content {
             {"mp25_2/handling.meta","F2E49A5D25B8EA7ADDF5C59388F1223267F6075C44EA2A3413325A1A3EF9D6E6"},
             {"mp26/handling.meta","1310CACF5D7AC67BACB246262F0C9404CCDC17194692E45A0BAC1166240BF896"}
         };
+
+        const int ArchiveSize = 4332563;
+        const string ArchiveHash = "96D11E27D3AB4F06C5E33413A691081B9C4C285AF2827BEA4EFDE05E22BB6CCF";
+        const string TicketHash = "992EF239423EDBCE5C71697A5607C19F672C321DFC2CBFE529567C167EC0CC7E";
+        const string InstallerHash = "F121CF674857F64D471B7B1586E468E4557B26A6EDFD2E5E67ADD44FA92D815A";
+        const string ArchiveUrl = "https://files.gta5-mods.com/uploads/drive-v-realistic-driving-car-handling/6b9a30-DriveV%207.5.zip";
+
+        static bool Matches(string path, int size, string hash) {
+            var file = new FileInfo(path);
+            return file.Exists && file.Length == size && SafeFs.Hash(path) == hash;
+        }
+
+        internal static bool ExtractInstaller(string path, string root) {
+            if (!String.Equals(Path.GetExtension(path), ".zip", StringComparison.OrdinalIgnoreCase)) return false;
+            if (Matches(path, 473, TicketHash)) {
+                string beside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), "6b9a30-DriveV 7.5.zip");
+                if (Matches(beside, ArchiveSize, ArchiveHash)) path = beside;
+                else {
+                    path = Path.Combine(root, "DriveV.download");
+                    try {
+                        DownloadArchive(path);
+                        ExtractVerified(path, root);
+                    } catch (Exception e) {
+                        throw new InvalidDataException("DriveV 7.5 import failed. Download the original 7.5 ZIP from " +
+                            "https://www.gta5-mods.com/vehicles/drive-v-realistic-driving-car-handling and select it in Mods > Add mod.", e);
+                    } finally {
+                        if (File.Exists(path)) File.Delete(path);
+                    }
+                    return true;
+                }
+            } else if (!Matches(path, ArchiveSize, ArchiveHash)) return false;
+            ExtractVerified(path, root);
+            return true;
+        }
+
+        static void DownloadArchive(string path) {
+            var request = (HttpWebRequest)WebRequest.Create(ArchiveUrl);
+            request.UserAgent = "GTAVXR-DriveV-Importer/1.0";
+            request.Timeout = request.ReadWriteTimeout = 30000;
+            using (var response = request.GetResponse())
+            using (var stream = response.GetResponseStream())
+            using (var output = File.Create(path)) {
+                byte[] buffer = new byte[65536];
+                int count;
+                while ((count = stream.Read(buffer, 0, buffer.Length)) > 0) {
+                    if (output.Length + count > ArchiveSize) throw new InvalidDataException("Unexpected DriveV download size.");
+                    output.Write(buffer, 0, count);
+                }
+            }
+            if (!Matches(path, ArchiveSize, ArchiveHash)) throw new InvalidDataException("Unexpected DriveV 7.5 download.");
+        }
+
+        static void ExtractVerified(string path, string root) {
+            string installer = Path.Combine(root, "Install.oiv");
+            using (var zip = ZipFile.OpenRead(path)) {
+                var entry = zip.GetEntry("Install.oiv");
+                if (entry == null || entry.Length != 1150353) throw new InvalidDataException("Missing DriveV Legacy installer.");
+                entry.ExtractToFile(installer);
+            }
+            if (!Matches(installer, 1150353, InstallerHash)) throw new InvalidDataException("Unexpected DriveV Legacy installer.");
+        }
 
         static bool KnownManifest(string root) {
             var info = new FileInfo(Path.Combine(root, "assembly.xml"));

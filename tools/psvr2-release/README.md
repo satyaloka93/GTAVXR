@@ -13,3 +13,5 @@ The published ZIP is a Windows MSDelta patch against the official 1.0.5 launcher
 ```
 
 The integration source is in `code/suite/src/Engine/Psvr2Release.cs` and `PlaySession.cs`. The public Suite source builds a fixture content provider. For the playable launcher, `assemble-overlay.py` links the compiled helper to the four corresponding call sites of the hash-verified upstream launcher. Release assets contain the delta, switcher, optional gaze shim, instructions and attribution.
+
+For the PSVR2.7 DriveV asset, run `python New-DriveVImport.py DriveV-7.5-GTAVXR.zip` from the release tools directory. The launcher recognizes the generated ZIP by SHA-256. Put the original 7.5 ZIP beside the generated asset to test both imports offline. Run `Test-DriveV.ps1` with the rebuilt launcher, the generated ZIP as `-InstallOiv`, the original ZIP as `-SecondArchive`, a Legacy game directory and a fresh test directory. The test exercises the Add mod entry point, checks that both imports share one card and verifies the merged bike and car handling.

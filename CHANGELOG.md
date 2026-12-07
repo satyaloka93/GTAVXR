@@ -1,5 +1,9 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.7
+
+- Added optional DriveV 7.5 Legacy handling for cars and bikes, single-ZIP import, and direct switcher upgrades from PSVR2.6. [Installation and rollback](docs/releases/PSVR2.7.md)
+
 ## 1.0.5-psvr2.6
 
 - Added zoom-dependent scope stabilization, revised compact weapon support poses, and fixed shifted flashlight input while holding a support grip.

@@ -3,7 +3,7 @@ type: case-study
 title: Grabbing and steering a vehicle
 description: Measuring pickup at the visible palm, deriving continuous steering from tracked hands, and handing controls back safely.
 tags: [vr, porting, driving, openxr, haptics]
-timestamp: '2026-12-06'
+timestamp: '2026-12-08'
 ---
 
 # Grabbing and steering a vehicle
@@ -57,6 +57,12 @@ For a headset check use the same vehicle. Inspect the pickup receipt for the ren
 | Engine buzz persists in a free hand; radio bass feels like road vibration | Gate output by the current contact mask for each hand. If stereo audio includes music, use engine telemetry while the radio plays. Trigger weapon pulses from a confirmed shot and the firing/support hand state. | With distinct left and right signals, cycle through neither, left, both, right and neither. Test radio on/off and one- and two-handed firing. |
 
 Exercise these transitions on each supported interaction profile. Log binding paths, physical edges, delivered input and game response. On GTAVXR a script reading left-stick throttle proved the value crossed the bridge; pedal readback and speed were the next checks for whether the car used it. [Input routing](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/code/bridge/session.h) · [Per-hand audio replay](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/code/bridge/tests/bike_audio_test.cpp)
+
+## Distinguish handling changes from headset motion
+
+DriveV 7.5 changes GTA Legacy’s vehicle physics. The fork’s Bike Stabiliser filters the lateral and vertical seat offset applied to the eyes and hands. A Bati session with DriveV enabled recorded a 4.4 cm correction in one interval. Measure the mounted vehicle data and the view correction independently. Bati drive force of 0.514, brake force of 0.8 and maximum bank of 40° identify the DriveV handling profile. A steering input trace alone cannot establish which handling table GTA loaded.
+
+For profile-based content, check the actual merged values. GTAVXR’s ordinary field policy retained stock handling on overlapping records. The fork now identifies the authored Legacy installer and its four handling tables by hash and applies the handling policy to those inputs. Exercise the same target with an unrelated mod to verify that it still gets the regular merge. [DriveV release notes](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.7)
 
 ## Run the reference replays
 

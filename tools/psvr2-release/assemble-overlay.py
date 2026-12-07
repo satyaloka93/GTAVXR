@@ -80,6 +80,12 @@ capture_entry = "valuetype [mscorlib]System.TimeSpan V_12)\n    IL_0000:  ldarg.
 replace_once(capture_entry, capture_entry.replace("IL_0000:  ldarg.1", """IL_0000:  ldarg.1
     call void GtavxrSuite.Psvr2Release::RestoreLegacyJump(class GtavxrSuite.SessionRecord)
     ldarg.1"""))
+untar = "IL_0180:  call       void GtavxrSuite.ContentSources::Untar(string,\n                                                                    string)"
+replace_once(untar, """IL_0180: call bool GtavxrSuite.Content.DriveV75::ExtractInstaller(string,string)
+        brtrue IL_0185
+        ldloc.3
+        ldloc.s V_5
+        call void GtavxrSuite.ContentSources::Untar(string,string)""")
 replace_once("IL_00f5:  ldloc.0\n    IL_00f6:  ret\n  } // end of method ModSource::FromOiv",
              "IL_00f5: ldloc.0\n    call class GtavxrSuite.Content.ModSource GtavxrSuite.Content.DriveV75::SelectOperations(class GtavxrSuite.Content.ModSource)\n    ret\n  } // end of method ModSource::FromOiv")
 replace_once("IL_005d:  ldsfld     class GtavxrSuite.Content.MergeMode GtavxrSuite.Content.MergeMode::Xml\n      IL_0062:",
