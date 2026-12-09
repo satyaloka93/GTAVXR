@@ -38,6 +38,37 @@ if(!$refused){throw 'Unknown launcher was accepted.'}
 CheckHash $unknown
 Write-Host 'PASS two switch round trips, repeat selections, status, corrupt backup and unknown launcher.'
 
+# The old picker could persist the game executable and reject it on every run.
+$pickPackage=Join-Path $root 'launcher selection package'
+[void][IO.Directory]::CreateDirectory($pickPackage)
+$pickScript=Join-Path $pickPackage 'Switch-GTAVXR.ps1'
+Copy-Item -LiteralPath $script -Destination $pickScript
+Copy-Item -LiteralPath (Join-Path $Package 'release.json') -Destination $pickPackage
+$wrong=Join-Path $pickPackage 'GTAVXR_SourceBaseline.exe'
+[IO.File]::WriteAllText($wrong,'game executable fixture')
+$wrongHash=(Get-FileHash -LiteralPath $wrong).Hash
+$refused=$false
+try { & $pickScript -Launcher $wrong -Mode Port }
+catch { $refused=$_.Exception.Message -like '*selected the game executable*Target*GTAVXR.exe*' }
+if(!$refused -or (Get-FileHash -LiteralPath $wrong).Hash -ne $wrongHash -or
+   (Test-Path -LiteralPath (Join-Path $pickPackage '.gtavxr-switch.lock'))){
+    throw 'Selecting the game executable did not exit with safe recovery instructions.'
+}
+[IO.File]::WriteAllText((Join-Path $pickPackage 'launcher-path.local.txt'),$wrong)
+[IO.File]::WriteAllText((Join-Path $pickPackage 'GTAVXR.exe'),'unsupported adjacent launcher')
+$savedLocalAppData=$env:LOCALAPPDATA
+try {
+    $env:LOCALAPPDATA=Join-Path $root 'profile fixture'
+    $defaultLauncher=Join-Path $env:LOCALAPPDATA 'Programs\GTAVXR\GTAVXR.exe'
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $defaultLauncher))
+    Copy-Item -LiteralPath $Upstream -Destination $defaultLauncher
+    $status=& $pickScript -Mode Status 6>&1
+    if("Launcher: $defaultLauncher" -notin @($status | ForEach-Object { $_.ToString() })){
+        throw 'The picker did not skip invalid adjacent and cached paths.'
+    }
+} finally { $env:LOCALAPPDATA=$savedLocalAppData }
+Write-Host 'PASS generated game executable rejection and stale launcher selection recovery.'
+
 $startPort=Join-Path $root 'starting port'
 [void][IO.Directory]::CreateDirectory($startPort)
 $exe=Join-Path $startPort 'GTAVXR.exe'

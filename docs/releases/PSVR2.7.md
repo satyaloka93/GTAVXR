@@ -4,9 +4,11 @@ This update adds optional **DriveV 7.5 Legacy** handling to GTA V Legacy Story M
 
 ## Upgrade your existing launcher
 
-1. Close GTA and GTAVXR Suite. Extract **GTAVXR-1.0.5-PSVR2.7.zip** and run **Switch-GTAVXR.bat**.
-2. Select the **GTAVXR.exe** your usual shortcut opens and choose **1. Use PSVR2 port**. The switcher accepts official 1.0.5, public PSVR2.1 through PSVR2.6 and the tested DriveV preview.
+1. Close GTA and GTAVXR Suite. Extract **GTAVXR-1.0.5-PSVR2.7.zip**. Download [Switch-GTAVXR.ps1](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.7/Switch-GTAVXR.ps1) and replace the copy beside **Switch-GTAVXR.bat**, then run the batch file.
+2. If prompted, select **GTAVXR.exe** from the **Target** field in your usual GTAVXR shortcut's properties. The standard path is `%LOCALAPPDATA%\Programs\GTAVXR\GTAVXR.exe`. Choose **1. Use PSVR2 port**. The switcher accepts official 1.0.5, public PSVR2.1 through PSVR2.6 and the tested DriveV preview.
 3. Open the same shortcut and profile. If **DriveV 7.5** is already enabled from the preview, you can start driving.
+
+If you previously selected the GTA folder's `GTAVXR_SourceBaseline.exe`, the updated switcher skips that saved path and looks for a verified launcher. If you still use the original PSVR2.7 script, delete `launcher-path.local.txt` beside the script and select the shortcut target on the next run.
 
 ## Add DriveV to a profile
 

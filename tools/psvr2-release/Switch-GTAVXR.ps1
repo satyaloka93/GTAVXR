@@ -12,30 +12,43 @@ function Require-Hash([string]$Path, [string]$Expected) {
 
 function Pick-Launcher {
     $beside = Join-Path $PSScriptRoot 'GTAVXR.exe'
-    $installed = Join-Path $env:LOCALAPPDATA 'Programs\GTAVXR\GTAVXR.exe'
     # A portable copy remembers the target selected in its own file picker.
     $candidates = @($beside)
     if (Test-Path -LiteralPath $selection -PathType Leaf) {
         $saved = [IO.File]::ReadAllText($selection).Trim()
         if ($saved -and [IO.Path]::IsPathRooted($saved)) { $candidates += $saved }
     }
-    foreach ($candidate in ($candidates + $installed)) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    foreach ($candidate in ($candidates + $installedLauncher)) {
+        if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and (Read-Mode $candidate -SkipUnrecognized)) {
+            return $candidate
+        }
     }
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object Windows.Forms.OpenFileDialog
     try {
         $dialog.Title = 'Select the GTAVXR 1.0.5 launcher you normally open'
         $dialog.Filter = 'GTAVXR launcher (GTAVXR.exe)|GTAVXR.exe'
-        if ($dialog.ShowDialog() -ne 'OK') { throw 'No launcher selected.' }
-        try { [IO.File]::WriteAllText($selection,$dialog.FileName) }
-        catch { Write-Warning 'Could not remember the launcher path for next time.' }
-        return $dialog.FileName
+        while ($dialog.ShowDialog() -eq 'OK') {
+            try { [void](Read-Mode $dialog.FileName) }
+            catch {
+                [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Select GTAVXR.exe')
+                continue
+            }
+            try { [IO.File]::WriteAllText($selection,$dialog.FileName) }
+            catch { Write-Warning 'Could not remember the launcher path for next time.' }
+            return $dialog.FileName
+        }
+        throw 'No launcher selected.'
     } finally { $dialog.Dispose() }
 }
 
-function Read-Mode {
-    $hash = Read-Hash $Launcher
+function Read-Mode([string]$Path = $Launcher, [switch]$SkipUnrecognized) {
+    $gameExe = [IO.Path]::GetFileName($Path) -in @('GTAVXR_SourceBaseline.exe','GTA5.exe','GTA5_Enhanced.exe')
+    $hash = if (!$gameExe) { Read-Hash $Path }
+    if ($gameExe -or $hash -eq 'A6776E715859B9299A2951018FE639198FA7B7CCEA5322985B6A06C99ABE390D') {
+        if ($SkipUnrecognized) { return }
+        throw "You selected the game executable at $Path. Select GTAVXR.exe from the Target field of your usual GTAVXR shortcut. The standard installation is $installedLauncher."
+    }
     if ($hash -eq $release.upstream) { return 'Upstream' }
     if ($hash -eq $release.port) { return 'Port' }
     # Both published PSVR2.1 and PSVR2.2 packages produced the same launcher.
@@ -47,7 +60,9 @@ function Read-Mode {
     if ($hash -eq '1306EB1D5BBAAB79FB2DAEBD8702C47AF671BB0F0EF1212D33D31338D056851B') { return 'PSVR2.6' }
     if ($hash -eq '2B2ACE452156450D338E30B100B88D13AA5BB13A66861ADBE60C332FA9AF59F3') { return 'DriveV preview' }
     if ($hash -eq $developmentHash) { return 'Development' }
-    throw "Unrecognized launcher at $Launcher ($hash). Select upstream 1.0.5, the PSVR2 release or its supported development launcher."
+    if (!$SkipUnrecognized) {
+        throw "Unrecognized launcher at $Path ($hash). Select upstream 1.0.5, the PSVR2 release or its supported development launcher."
+    }
 }
 
 function Save-VerifiedCopy([string]$Source,[string]$Destination,[string]$Expected) {
@@ -105,6 +120,7 @@ public class GtavxrDeltaDecoder {
 
 $developmentHash = '11B04AB4FAEAFD1B173065770C6F254A0B3FFE4F7DCC69EBFA0803405516B13E'
 $selection = Join-Path $PSScriptRoot 'launcher-path.local.txt'
+$installedLauncher = Join-Path $env:LOCALAPPDATA 'Programs\GTAVXR\GTAVXR.exe'
 $release = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'release.json') | ConvertFrom-Json
 if (!$Launcher) { $Launcher = Pick-Launcher }
 $Launcher = (Resolve-Path -LiteralPath $Launcher).ProviderPath
