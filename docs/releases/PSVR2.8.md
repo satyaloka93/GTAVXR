@@ -1,0 +1,37 @@
+# GTAVXR 1.0.5 PSVR2.8
+
+For GTA V Legacy Story Mode on Windows with PSVR2 Sense or Quest Touch through OpenXR.
+
+## Install or upgrade
+
+1. Close GTA and GTAVXR Suite. Extract the entire ZIP into a folder you can keep.
+2. Double-click **Install-GTAVXR.bat**. The installer recognizes the official 1.0.5 launcher and public PSVR2.1 through PSVR2.7. It checks the launcher next to the installer, the saved selection, the standard Suite location, and the usual PSVR2 desktop shortcut. Check the launcher path printed in the console.
+3. If prompted for a portable installation, select the **GTAVXR.exe** in your usual shortcut’s **Properties → Target**. For a fresh installation, choose **2** when offered. The installer obtains the official upstream launcher if needed, checks its SHA-256, and builds PSVR2.8 locally.
+4. Open your usual shortcut and profile. For a fresh installation, open the **GTAVXR.exe** at the path printed by the installer and complete Suite setup for your copy of GTA V Legacy. The launcher supplies the bridge, trainer and rider during play. An external crouch or bike mod ZIP is unnecessary.
+
+## Switch back or try the fork again
+
+Close GTA and Suite, run **Switch-GTAVXR.bat**, and choose **2** for upstream 1.0.5 or **1** for PSVR2.8. Both choices use the same launcher path and shortcut. Keep the extracted switcher folder and the verified **GTAVXR.upstream-1.0.5.exe.bak** beside your launcher. Disable optional profile mods such as DriveV before an upstream comparison if you want stock handling.
+
+For a particular portable installation, the commands below explicitly select the launcher. Replace the example path with the target of your shortcut.
+
+```bat
+Switch-GTAVXR.bat -Mode Install -Launcher "D:\VR\GTAVXR.exe"
+Switch-GTAVXR.bat -Mode Status -Launcher "D:\VR\GTAVXR.exe"
+Switch-GTAVXR.bat -Mode Upstream -Launcher "D:\VR\GTAVXR.exe"
+```
+
+## Changes since PSVR2.7
+
+- **Body-relative walking and standing turns.** Enable **Trainer → Settings → Body-relative on foot**. It defaults to Off for new users. Look around while walking, or turn your shoulders with your hands to rotate the avatar. When a forward walk drifts, sustained agreement between the headset and both controllers helps recover the bearing. Standing pivots respond faster when both hands move with the turn.
+- **Body and hand IK.** Adjustments cover on-foot elbow and knee poses, motorcycle arms, and hand contact on walls and tabletops. Finger contact uses local surface estimates. Mesh shape and tracking can still affect the visible fit.
+- **Two-handed support.** Compact weapons can acquire support near the firing hand. Pistols use a support wrap. The Machine Pistol uses pistol-style aim, and the Mini and Tactical SMGs fit their support fingers to the receiver. Use your configured support input. Test pictures include weapon, movement and compact-support context.
+- **Manual reloads.** Choose realistic reloads for the desired weapon families in the VR settings. Slide and bolt pickup has a wider reach. Manual chambering uses GTA reload audio for mapped weapons. Rifle magazine swaps add removal and insertion sounds and a reload-hand click. With reload help glow enabled, rifles can show a yellow guide near the magazine or chamber. The Tactical SMG uses its retail reload set. Manual sniper bolts have firmer rear and down stops.
+- **Melee and controls.** Weapon-specific melee swing and contact cues, haptic tuning, bat and nightstick audio work, and Stun Rod wrist handling. Updates also address on-foot jump and crouch with a weapon drawn and brake input triggering right-hand aim.
+- **Optional PSVR2 Sense effects.** With SteamVR, PSVR2 Toolkit and connected Sense controllers, start **optional\GTAVXR-Sense-Bridge.exe**. Look for **GTA haptics connected.** Effects include firing-trigger resistance, automatic and shotgun recoil, progressive brake resistance, and gear-change feedback. Closing the helper returns output to standard OpenXR haptics. Quest uses standard OpenXR. See **optional\Sense-Bridge-README.md**.
+
+## Optional DriveV and graphics components
+
+For DriveV, use **Mods → Add mod** and select the included **optional\DriveV-7.5-GTAVXR.zip** as a ZIP. Enable DriveV under your profile’s Mods. The small import file fetches the original 7.5 archive and checks its hash. For offline import, select the original **6b9a30-DriveV 7.5.zip** instead. Existing DriveV profiles can keep their current selection.
+
+The package also carries the previous release’s optional Cheeky OpenXR DLL and MVGA lighting tools. Neither is required for movement or hand tracking. Attribution and license files are included.

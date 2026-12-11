@@ -28,9 +28,19 @@ class TestPicture {
                 receipt<<" "<<pictureContext.text<<" context_age_ms="<<(now-pictureContext.tick);
             else receipt<<" context=unavailable";
         }
+        if(x.bodyRelativeOnFoot && !seatSeated.load()){
+            receipt<<" torso_cue="<<x.footHeading.inputSource()
+                   <<" tracked_hands="<<x.footHeading.handMask()
+                   <<" head_deg="<<x.footHeading.headDegrees()
+                   <<" torso_deg="<<x.footHeading.torsoDegrees();
+        }
         const int support=x.lastSupportHand;
         receipt<<" confirmed_support_hand="<<(support>=0 && now-x.supportSeen<=70
             ? (support==0 ? "left" : "right") : "unconfirmed");
+        const auto fit=weaponFitHand.load();
+        const unsigned hand=unsigned(fit&3);
+        const bool fresh=fit && now>=(fit>>2) && now-(fit>>2)<85;
+        receipt<<" compact_pose_hand="<<(fresh && hand==1 ? "left" : fresh && hand==2 ? "right" : "unconfirmed");
         if(x.carIdentity){
             receipt<<" car="<<x.carIdentity<<" wheel_held="<<x.carControls.held
                    <<" grip_degrees_L_R="<<x.gripClock[0]*57.2957795<<","<<x.gripClock[1]*57.2957795

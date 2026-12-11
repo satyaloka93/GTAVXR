@@ -6,6 +6,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
 using GtavxrSuite;
 
 class TestPortSession {
@@ -50,6 +51,12 @@ class TestPortSession {
             neural=new NeuralContract(), launch=new LaunchContract {exe="Fixture.exe",args=new List<string>()} };
         CheckMvgaSizes(env,blobs,session,version);
         var assembly = typeof(PlaySession).Assembly;
+        string expectedRider;
+        using (var stream=assembly.GetManifestResourceStream("GtavxrSuite.Psvr2."+Rider))
+        using (var sha=SHA256.Create()) {
+            Check(stream!=null,"embedded rider");
+            expectedRider=BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");
+        }
         var stock = Path.Combine(env.DataRoot,"runtime",version.id);
         using (var stream=assembly.GetManifestResourceStream("GtavxrSuite.Distribution.Bundle"))
         using (var bundle=new ZipArchive(stream)) {
@@ -81,7 +88,7 @@ class TestPortSession {
             string settings="[VR]\r\nbutton_map_foot165="+(legacy ? "82" : "0")+"\r\n[Graphics]\r\nupscale=1";
             File.WriteAllText(r.vr_settings,settings);
             Call(session,"StageScripts",r,profile,version,mods);
-            Check(r.scripts_placed.Count==1 && SafeFs.Hash(Path.Combine(retail,Rider))=="B319B0C68D7360E44ACC3CB912919BA38084281E78E89DDFC2B53BEBFDA6B5E2","rider staging");
+            Check(r.scripts_placed.Count==1 && SafeFs.Hash(Path.Combine(retail,Rider))==expectedRider,"rider staging");
             ProcessStartInfo launch=null;
             session.Starter=info=>{launch=info;throw new OperationCanceledException("captured");};
             try { Call(session,"Launch",r,profile,version,mods,null); } catch(OperationCanceledException) {}
@@ -98,8 +105,8 @@ class TestPortSession {
             Check(vars["GTAVXR_SCRIPTS_PATH"]==r.scripts_host && File.Exists(Path.Combine(r.scripts_host,"ScriptHookVDotNet3.dll")),"script host session");
             Check(vars["GTAVXR_DLSS_DIR"]==r.dlss_dir && vars["CHEEKY_OPENXR_LAYER_DISABLE"]=="1","launch environment");
             string bridge=vars["GTAVXR_BRIDGE_PATH"], folder=Path.GetDirectoryName(bridge);
-            Check(SafeFs.Hash(bridge)=="523E87C0A47959C09B14A6EE8F0AB405914D758C5B36C575E3F3C4D897C7BF71","bridge");
-            Check(SafeFs.Hash(Path.Combine(folder,Trainer))=="B02F4EA5A49780C459C81CD91E0FB4FE64C03307FC3D9433BC2B440B114242F5","trainer");
+            Check(SafeFs.Hash(bridge)=="D25C3A7F8BED833F666E696A328D0B94551E5A7CA4148E0E5677B23F168AC6D7","bridge");
+            Check(SafeFs.Hash(Path.Combine(folder,Trainer))=="25A3DADF0BB524DF7353F3F1FFB4E93AB8947477438CBC74DFBBF7B546491B8F","trainer");
             Check(File.Exists(vars["GTAVXR_LOADER_PATH"]) && File.Exists(Path.Combine(folder,"GTAVXRHost.dll")),"runtime companions");
             Check(SafeFs.Hash(Path.Combine(stock,Bridge))=="72BE2E090D0423D2EB446F38868E71A395BB164EEA87F9D75CC4EA15DA0A7517","stock bridge");
             Check(SafeFs.Hash(Path.Combine(stock,Trainer))=="DDB783DD8ECA25E23D440EA9419B4A82377150BA92F2FCA78B95625E6DA71483","stock trainer");

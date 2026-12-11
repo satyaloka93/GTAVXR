@@ -244,23 +244,26 @@ public:
         float ms=gain<=1.f ? normalMs[family-1]*gain : normalMs[family-1]+(maximumMs[family-1]-normalMs[family-1])*high;
         return hand_impulse(hand,amplitude*(support ? .55f : 1.f),ms*(support ? .75f : 1.f),now);
     }
-    bool melee_motion(unsigned hand,float speed,float gain,uint64_t now){
+    bool melee_motion(unsigned hand,float speed,float gain,uint64_t now,unsigned tool=0){
         if(hand>1 || speed<=.35f || gain<=0 || now<recoilUntil[hand] || now<nextMotion[hand])return false;
         // Renew a short envelope before it expires so speed changes are felt during the stroke.
         const float level=std::clamp(1.5f*gain,0.f,2.f);
         const float motion=std::clamp((speed-.35f)/2.65f,0.f,1.f);
         const float amplitude=(.18f+.47f*motion)*(std::min(1.f,level)+.37f*std::max(0.f,level-1.f));
-        if(!hand_impulse(hand,amplitude,44.f,now,true))return false;
+        const float scale=tool==2 ? 1.20f : tool==3 ? .88f : 1.f;
+        const float hz=tool==2 ? 86.f : tool==3 ? 150.f : XR_FREQUENCY_UNSPECIFIED;
+        if(!hand_impulse(hand,amplitude*scale,44.f,now,true,hz))return false;
         nextMotion[hand]=now+22;
         return true;
     }
-    bool melee_impact(unsigned hand,float gain,uint64_t now){
+    bool melee_impact(unsigned hand,float gain,uint64_t now,unsigned tool=0){
         if(gain<=0)return false;
         const float level=std::clamp(1.5f*gain,0.f,2.f);
         // The attack ends quickly. Reserve the following silence so swing or pad
         // feedback cannot turn the contact back into a continuous vibration.
-        const float duration=18.f+8.f*level;
-        if(!hand_impulse(hand,level,duration,now,false,160.f))return false;
+        const float duration=18.f+8.f*level+(tool==2 ? 10.f : tool==3 ? -4.f : 0.f);
+        const float hz=tool==2 ? 105.f : tool==3 ? 195.f : 160.f;
+        if(!hand_impulse(hand,level,duration,now,false,hz))return false;
         recoilUntil[hand]+=58;
         return true;
     }

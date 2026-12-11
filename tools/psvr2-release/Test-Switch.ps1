@@ -19,6 +19,14 @@ $harness=Join-Path $root 'Test-PortSession.exe'
 if($LASTEXITCODE){throw 'Test harness compilation failed.'}
 & $harness (Join-Path $root 'test world')
 if($LASTEXITCODE){throw 'Port session checks failed.'}
+$freshLauncher=Join-Path $root 'clean install\GTAVXR.exe'
+& $script -Mode Install -Launcher $freshLauncher -UpstreamSource $Upstream
+if((Get-FileHash $freshLauncher).Hash -ne $release.port){throw 'Fresh installation mismatch.'}
+& $script -Mode Upstream -Launcher $freshLauncher
+if((Get-FileHash $freshLauncher).Hash -ne $release.upstream){throw 'Fresh installation rollback mismatch.'}
+& $script -Mode Install -Launcher $freshLauncher
+if((Get-FileHash $freshLauncher).Hash -ne $release.port){throw 'Automatic reinstall mismatch.'}
+Write-Host 'PASS clean install, rollback and automatic reinstall.'
 $goodBackup=$backup+'.saved'
 [IO.File]::Move($backup,$goodBackup)
 [IO.File]::WriteAllText($backup,'unexpected')

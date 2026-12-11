@@ -30,7 +30,28 @@
         try{eyeChain.set_params(enabled,intensity,compare);}catch(const gx_chain::Error&e){throw std::runtime_error(std::string("EYE_CHAIN_")+e.stage);}
         return true;
     }
+    gx_regen::Stereo regen_centers(){
+        auto project=[&](const XrQuaternionf& direction,gx_regen::Stereo& centers){
+            for(unsigned e=0;e<2;++e){
+                const auto& view=rendered[e];
+                if(!cheeky_project(direction,view.pose,view.fov,centers[e][0],centers[e][1]))return false;
+            }
+            return true;
+        };
+        gx_regen::Stereo centers=gx_regen::centered;
+        XrPosef gaze{};bool active=false;
+        if(state==XR_SESSION_STATE_FOCUSED &&
+           actions.locate_gaze(space,timing.predictedDisplayTime,gaze,active) && active &&
+           project(gaze.orientation,centers))return centers;
+        const auto head=pod(shared086::midpoint(pose(rendered[0].pose),pose(rendered[1].pose)));
+        return project({float(head.qx),float(head.qy),float(head.qz),float(head.qw)},centers) ? centers : gx_regen::centered;
+    }
     void present_eye(unsigned e,uint64_t gen,ID3D11Texture2D*source,ID3D11Texture2D*target){
+        if(e==0){
+            const int settings=theatre.active ? 0 : gx_graphics::regen().load(std::memory_order_relaxed);
+            const int mode=!(settings&1) ? 0 : ((settings&2) ? 1 : 2);
+            eyeChain.prepare_regen(mode,mode==1 && gx_regen::installed() ? regen_centers() : gx_regen::centered);
+        }
         try{eyeChain.present(context.Get(),e,gen,source,target);}catch(const gx_chain::Error&x){throw std::runtime_error(std::string("EYE_CHAIN_")+x.stage);}
     }
     void close_eye_chain(){eyeChain.close();swapBlit.close();}

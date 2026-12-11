@@ -28,4 +28,4 @@ try{
     if($LASTEXITCODE){throw 'Launcher verification failed.'}
 } finally { Pop-Location }
 & "$PSScriptRoot\New-LauncherDelta.ps1" -Upstream $stock -Port "$lab\GTAVXR.exe" -OutputDir "$lab\package"
-Copy-Item -Path "$PSScriptRoot\Switch-GTAVXR.*" -Destination "$lab\package"
+Copy-Item -Path "$PSScriptRoot\Switch-GTAVXR.*","$PSScriptRoot\Install-GTAVXR.bat" -Destination "$lab\package"

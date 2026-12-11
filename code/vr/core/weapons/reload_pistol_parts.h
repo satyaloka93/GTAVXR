@@ -548,7 +548,7 @@ class Machine
         else if (slide_ == SLIDE_HELD && i.bolt)
         {
             const double lift = (grabUp_ ? 1. : 0.) + i.lift01, pull = (grabBack_ ? i.stroke : 0.) + i.pull,
-                         full = (i.stroke > .01 ? i.stroke : .06) * .85;
+                         full = (i.stroke > .01 ? i.stroke : .06) * .90;
             if (!up_ && geo && lift >= .8)
             {
                 up_ = true;
@@ -583,7 +583,7 @@ class Machine
                     else if (e == NO_EVENT)
                         e = EV_SLIDE_HOME;
                 }
-                else if (!boltBack_ && pull < .008 && lift <= .2)
+                else if (!boltBack_ && pull < .008 && lift <= .15)
                 {
                     up_ = false;
                     if (e == NO_EVENT)

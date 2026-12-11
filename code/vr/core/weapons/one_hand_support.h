@@ -16,7 +16,7 @@ enum Kind
 };
 const unsigned GROUP_PISTOL = 0x18D5FA97u, GROUP_SMG = 0xC6E9A5C5u;  
 const double ACQUIRE_M =
-    .15; // the support trigger takes the gun only with the hand this close to the support point
+    .25; // pickup radius around the compact weapon support point
 const double FRONT_SLIP_M =
     .06; // a FRONT hold keeps the hand where it closed, at most this far from the point
 const double MIN_FRONT_M =
@@ -221,11 +221,8 @@ struct Hold
         }
         if (active)
             return true;
-        if (refused)
-            return false;
         if (dist3(capture + 9, point) > ACQUIRE_M)
         {
-            refused = true;
             return false;
         }
         for (unsigned i = 0; i < 12; ++i)

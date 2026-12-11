@@ -79,3 +79,15 @@ EXPORTS
     GtavxrWeaponSupportHand1 @78
     GtavxrPedDamageImpact1 @79
     GtavxrCasSharpness1 @80
+    GtavxrDrivingEngine2 @81
+    GtavxrPsvr2WeaponFeedback2 @82
+    GtavxrPsvr2WeaponFeedback3 @83
+    GtavxrDrivingEngine3 @84
+    GtavxrDriverBrake1 @85
+    GtavxrHeldMelee1 @86
+    GtavxrReadFootWristTargets1 @87
+    GtavxrRegenSettings1 @88
+    GtavxrPistolWrap1 @89
+    GtavxrCompactWrap1 @90
+    GtavxrManualChamberState1 @91
+    GtavxrReloadClick1 @92

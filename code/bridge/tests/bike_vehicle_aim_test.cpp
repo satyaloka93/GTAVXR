@@ -73,7 +73,7 @@ struct HapticTestRuntime {
             ::check(jitter[1]<.3 && jitter[1]<jitter[0],"scope tremor or zoom response");
             std::printf("SCOPE replay %d Hz, residual 8 Hz tremor wide %.1f%% tight %.1f%%\n",hz,100*jitter[0],100*jitter[1]);
         }
-        Session s;s.begun=s.visible=s.anchored=true;s.state=XR_SESSION_STATE_FOCUSED;s.space=(XrSpace)10;
+        Session s{L"Local\\GTAVXR.OfflineAimReplay"};s.begun=s.visible=s.anchored=true;s.state=XR_SESSION_STATE_FOCUSED;s.space=(XrSpace)10;
         auto& a=s.actions;a.synced=true;a.poseState=trackedPose;a.locateSpace=scopeLocate;
         for(unsigned h=0;h<2;++h){a.gripSpaces[h]=(XrSpace)(uintptr_t)(1+h);a.aimSpaces[h]=(XrSpace)(uintptr_t)(3+h);}
         const double camera[]={1.,0,0,0, 0,0,1.,0, 0,-1.,0,0, 0,0,0,1.};
@@ -106,12 +106,24 @@ struct HapticTestRuntime {
     }
     static void run(){
         try{scopeReplay();}catch(const std::exception& e){::check(false,e.what());}
-        Session xr;
+        Session xr{L"Local\\GTAVXR.OfflineAimReplay"};
         auto& a=xr.actions;
         a.synced=true;a.activeMask=a.triggerActive=3;
         a.hands[0]=1;a.hands[1]=2;a.session=(XrSession)1;a.rumble=(XrAction)1;
         a.applyHaptic=apply;a.stopHaptic=stop;
         const auto now=GetTickCount64();GxInput in{};in.trigger[1]=.9f;
+        in.active_hands=3;
+        xr.senseBridge.active=true;
+        weaponFeedback(3,0,false,now,gx_sense::Shotgun,2);
+        xr.update_weapon_haptics(in,true,false,now);
+        ::check(xr.senseBridge.frame.gunMask==2 && xr.senseBridge.frame.gunPull>0 &&
+                !xr.senseBridge.frame.shotId && !pulses[0] && !pulses[1],"draw did not prime just the gun trigger");
+        weaponFeedback(3,2,false,now,gx_sense::Shotgun,2);
+        xr.update_weapon_haptics(in,true,false,now);
+        ::check(!pulses[0] && !pulses[1] && xr.senseBridge.frame.shotId==1 &&
+                xr.senseBridge.frame.hand==1 && xr.senseBridge.frame.kind==gx_sense::Shotgun,
+                "confirmed shotgun did not route exclusively to the adapter");
+        xr.senseBridge.active=false;
         weaponFeedback(2,0,false,now);
         ::check(xr.update_weapon_haptics(in,true,false,now) && !pulses[0] && !pulses[1],"dry press issued recoil");
         weaponFeedback(2,2,false,now);xr.nextWeaponGain=now+2000;
@@ -176,7 +188,7 @@ struct HapticTestRuntime {
         weaponFeedback(0,0,false,now);
 
         for(bool quest:{false,true})for(bool gripSupport:{false,true})for(bool l3:{false,true}){
-            Session m;m.running=m.anchored=true;m.state=XR_SESSION_STATE_FOCUSED;
+            Session m{L"Local\\GTAVXR.OfflineAimReplay"};m.running=m.anchored=true;m.state=XR_SESSION_STATE_FOCUSED;
             auto& a=m.actions;a.psvr2=!quest;a.questSystem=quest;a.stickActive=3;
             m.supportPublication=&pub;
             pub.owners[0]=gx_hand_context::SUPPORT;
@@ -216,7 +228,7 @@ struct HapticTestRuntime {
         }
         std::puts("PASS shotgun lamp, grip/trigger support, L3/touch shifts, repeat, release and other directions");
         for(bool quest:{false,true})for(unsigned side:{0u,1u}){
-            Session m;auto& c=m.actions;
+            Session m{L"Local\\GTAVXR.OfflineAimReplay"};auto& c=m.actions;
             c.synced=true;c.psvr2=!quest;c.questSystem=quest;c.activeMask=c.gripActive=c.triggerActive=3;
             c.hands[0]=1;c.hands[1]=2;c.session=(XrSession)1;c.rumble=(XrAction)1;
             c.applyHaptic=apply;c.stopHaptic=stop;
@@ -269,6 +281,46 @@ struct HapticTestRuntime {
             m.state=XR_SESSION_STATE_VISIBLE;palmImpact[side]=at;m.finish_input(hand);
             ::check(pulses[side]==initial[side]+2,"contact replayed after focus loss");
         }
+        for(unsigned side=0;side<2;++side){
+            Session m{L"Local\\GTAVXR.OfflineAimReplay"};
+            auto& c=m.actions;
+            c.synced=c.psvr2=m.running=m.anchored=true;m.state=XR_SESSION_STATE_FOCUSED;
+            c.activeMask=3;c.hands[0]=1;c.hands[1]=2;c.session=(XrSession)1;c.rumble=(XrAction)1;
+            c.applyHaptic=apply;c.stopHaptic=stop;
+            m.weaponGain=2.f/3;m.nextWeaponGain=GetTickCount64()+1000;
+            auto now=GetTickCount64();
+            unsigned family=side==0 ? 2 : 3;
+            heldMeleeSample=(now<<3)|(side<<2)|family;
+            m.swings[side].sampledAt=now;m.swings[side].speed=.75f;m.swings[side].linearSpeed=.65f;
+            m.swings[1-side].sampledAt=now;m.swings[1-side].speed=2.2f;
+            GxInput in{};in.head_valid=1;
+            in.active_hands=3;
+            const int before=pulses[side],other=pulses[1-side];
+            m.finish_input(in);
+            ::check(pulses[side]==before && !meleeAudio.read(GetTickCount64()),"small hand movement registered as swing");
+            m.swings[side].speed=2.2f;
+            m.finish_input(in);
+            ::check(pulses[side]==before && !meleeAudio.read(GetTickCount64()),"wrist-only movement registered as swing");
+            m.swings[side].linearSpeed=2.1f;m.swings[side].sampledAt=GetTickCount64();
+            m.finish_input(in);
+            ::check(pulses[side]==before+1 && pulses[1-side]==other &&
+                last[side].duration==44000000 && last[side].frequency==(family==2?86.f:150.f),
+                "equipped weapon swing required held grip or crossed hands");
+            ::check(meleeAudio.read(GetTickCount64())==(1u<<(4*side)),"equipped swing lacked its own audio event");
+            m.swings[side].speed=0;
+            pedDamageImpact[side]=GetTickCount64();m.finish_input(in);
+            ::check(pulses[side]==before+2 && pulses[1-side]==other && last[side].amplitude==1.f &&
+                last[side].frequency==(family==2?105.f:195.f) && !meleeAudio.read(GetTickCount64()),
+                "armed delayed damage lost impact or replayed a managed sound");
+            pedDamageImpact[side]=GetTickCount64();m.finish_input(in);
+            ::check(pulses[side]==before+2,"duplicate damage buzzed twice");
+            heldMeleeSample=(uint64_t(GetTickCount64()-200)<<3)|(side<<2)|family;
+            m.swings[side].sampledAt=GetTickCount64();m.swings[side].speed=3;
+            m.finish_input(in);
+            ::check(!m.meleeTool && !meleeAudio.read(GetTickCount64()),"stale equipped weapon survived");
+        }
+        heldMeleeSample=0;
+        std::puts("PASS equipped heavy and blade swing, delayed confirmed impact, hand isolation and stale context");
         wchar_t dir[MAX_PATH],ini[MAX_PATH],previous[32768];
         const DWORD had=GetEnvironmentVariableW(L"GTAVXR_VR_SETTINGS",previous,32768);
         ::check(GetTempPathW(MAX_PATH,dir) && GetTempFileNameW(dir,L"gxh",0,ini) &&
@@ -314,6 +366,21 @@ int main(int argc,char** argv) {
     native_xr::HapticTestRuntime::run();
     using namespace native_xr;
     using namespace gx_eye_chain;
+    {
+        FootWristTargets sample;
+        GxHandTargets hands{};
+        hands.valid_mask=3;hands.world[0][12]=-1.;hands.world[1][12]=2.;
+        float output[32]{};
+        check(sample.read(output,1000)==0,"first foot wrist request must wait for tracking");
+        sample.capture(hands,true,1010);
+        check(sample.read(output,1011)==3 && output[12]==-1.f && output[28]==2.f,"foot wrist mapping and hand mask");
+        hands.valid_mask=2;sample.capture(hands,true,1012);
+        check(sample.read(output,1013)==2,"foot wrist tracking loss");
+        sample.capture(hands,false,1014);
+        check(sample.read(output,1015)==0,"vehicle or menu must block foot wrist tracking");
+        sample.capture(hands,true,1016);
+        check(sample.read(output,1092)==0,"stale foot wrist tracking");
+    }
     const char* levels[]={"off","quality","balanced","performance","ultra","off","quality"};
     const int ngxModes[]={-1,2,1,0,3,-1,2};
     const unsigned expectedWidths[]={3400,2264,1968,1696,1128,3400,2264};
@@ -323,7 +390,8 @@ int main(int argc,char** argv) {
         check(RenderSize(3400,3464,level,width,height) && width==expectedWidths[i] &&
               NgxSrQuality(level)==ngxModes[i],"launcher mode, render size and NVIDIA SR quality disagree");
     }
-    Session xr;
+    const auto replayChannel=L"Local\\GTAVXR.VehicleAimReplay."+std::to_wstring(GetCurrentProcessId());
+    Session xr{replayChannel.c_str()};
     xr.running=xr.anchored=true; xr.state=XR_SESSION_STATE_FOCUSED;
     xr.actions.psvr2=!quest; xr.actions.questSystem=quest; xr.actions.stickActive=2; stealthOnFoot=true;
     auto gait=[&](float x,float y,unsigned buttons=0){
@@ -341,14 +409,17 @@ int main(int argc,char** argv) {
     seatSeated=true;check(gait(0,1,GX_A)==0,"seated throttle became sprint");seatSeated=false;
     xr.actions.modifierActive=true;check(gait(0,1)==0,"D-pad chord sprinted");xr.actions.modifierActive=false;
     xr.actions.stickActive=2;check(gait(0,1)==0,"missing left stick sprinted");
-    auto foot=[&](float y,uint32_t buttons=0){
+    auto foot=[&](float y,uint32_t buttons=0,float grip=0.f){
         crouchReportMs=GetTickCount64();
-        GxInput in{};in.active_hands=3;in.head_valid=1;in.buttons=buttons;in.stick[1][1]=y;
+        GxInput in{};in.active_hands=3;in.head_valid=1;in.buttons=buttons;in.stick[1][1]=y;in.grip[0]=grip;in.grip[1]=grip;
         xr.finish_input(in);
         check(in.buttons==buttons,"crouch filter consumed an L3 action or chord");
         return takeStealthControls(16|32,GetTickCount64());
     };
     check(foot(0)==0,"keyboard duck suppressed without Sense L3 or menu");
+    weaponFeedback(2,0,false,GetTickCount64()); // A drawn gun is not a menu or control owner.
+    check(foot(0,0,1)==0 && foot(-.97f,0,1)==1 && foot(-.97f,0,1)==0,
+          "a held grip stole the bare right-stick crouch");
     check(foot(0,GX_LCLICK)==2 && foot(0)==2 && foot(-.9f)==3 && foot(-.9f)==2,"on-foot right flick or native duck mask");
     check(foot(0,GX_LCLICK|GX_A)==2 && foot(0,GX_LCLICK|GX_RCLICK)==2,"context and menu chord");
     GxOverlay overlay{};overlay.size=sizeof(overlay);overlay.version=3;overlay.visible=1;
@@ -361,14 +432,20 @@ int main(int argc,char** argv) {
     xr.actions.modifierActive=true;
     foot(0);check((foot(-1)&1)==0,"D-pad down triggered crouch");
     xr.actions.modifierActive=false;
-    auto jump=[&](unsigned buttons){
+    auto jump=[&](unsigned buttons,float grip=0.f){
         crouchReportMs=GetTickCount64();
-        GxInput in{};in.head_valid=1;in.active_hands=2;in.buttons=buttons;
+        GxInput in{};in.head_valid=1;in.active_hands=2;in.buttons=buttons;in.grip[1]=grip;
         xr.finish_input(in);
         check(in.buttons==buttons,"jump rewrote a face button or menu chord");
         return (takeStealthControls(16|128,GetTickCount64())&16)!=0;
     };
-    check(!jump(0) && jump(GX_A) && !jump(GX_A) && !jump(0) && !jump(GX_X),"fresh right jump or left face button");
+    check(!jump(0) && jump(GX_A,1) && !jump(GX_A,1) && !jump(0) && !jump(GX_X),
+          "fresh right jump under grip or left face button");
+    xr.actions.modifierActive=true;
+    check(!jump(0) && jump(GX_A),"resting thumb stole Cross before D-pad shift");
+    xr.actions.remap.shiftLatch=true;
+    check(!jump(0) && !jump(GX_A),"Cross jumped during a latched D-pad shift");
+    xr.actions.modifierActive=xr.actions.remap.shiftLatch=false;
     GxOverlay trainer{};trainer.size=sizeof(trainer);trainer.version=3;trainer.visible=1;xr.set_overlay(trainer);
     check(!jump(0) && !jump(GX_A),"trainer select jumped");
     trainer.visible=0;xr.set_overlay(trainer);
@@ -378,6 +455,7 @@ int main(int argc,char** argv) {
     check(!jump(0) && !jump(GX_LCLICK|GX_A) && !jump(GX_A),"chord became jump on release");
     check(!jump(0) && jump(GX_A),"gameplay jump failed to rearm");
     std::puts("PASS native confirm preserved in VR menus, held confirm on return, fresh gameplay jump and right-only input");
+    weaponFeedback(0,0,false,GetTickCount64());
     xr.actions.psvr2=xr.actions.questSystem=false;
     check(foot(0,GX_LCLICK)==0,"other controller duck disabled");
     stealthOnFoot=false;
@@ -400,7 +478,38 @@ int main(int argc,char** argv) {
         check(in.stick[0][1]==throttle,"left stick throttle changed");
         return in.grip[1];
     };
+    xr.actions.psvr2=!quest;xr.actions.questSystem=quest;
+    xr.actions.triggerActive=xr.actions.gripActive=3;
+    auto brakeSweep=[&](int vehicle){
+        auto now=GetTickCount64();
+        check(driverBrake.read(vehicle,now)==0,"unexpected brake before squeeze");
+        HANDLE mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(gx_sense::Channel),replayChannel.c_str());
+        auto* ch=static_cast<gx_sense::Channel*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(gx_sense::Channel)));
+        check(ch!=nullptr,"test haptic channel");
+        gx_sense::put(ch->signature,gx_sense::version);gx_sense::put(ch->epoch,1);
+        gx_sense::put(ch->ready,1);gx_sense::put(ch->heartbeat,uint32_t(now));
+        xr.senseBridge.close();xr.drivingGain=1;xr.nextHapticGain=now+1000;
+        for(float value:{.05f,.35f,1.f,.4f,0.f}){
+            now=GetTickCount64();
+            crouchReportMs=xr.markerTick=xr.wheelTick=carReport.tick=now;
+            GxInput in{};in.active_hands=3;in.head_valid=1;in.trigger[0]=value;
+            const float throttle=vehicle==21 ? .8f : 0.f;
+            in.trigger[1]=throttle;
+            xr.finish_input(in);
+            check(in.trigger[0]==0 && in.trigger[1]==throttle && driverBrake.read(vehicle,GetTickCount64())==value &&
+                  in.grip[1]==0 && !xr.carControls.aiming() && !bikeAimVehicle,
+                  "braking leaked host aim, equipped a weapon or lost analog travel");
+        }
+        check(xr.senseBridge.active==!quest,"unexpected haptic route on brake");
+        if(!quest && vehicle==17){
+            gx_sense::Frame f{};
+            check(gx_sense::snapshot(*ch,f) && f.brakePull==5,"game brake lost progressive L2 resistance");
+        }
+        xr.senseBridge.close();UnmapViewOfFile(ch);CloseHandle(mapping);
+        check(driverBrake.read(vehicle+1,now)==0,"brake crossed vehicles");
+    };
     read(.07,1,1,0,0);check(xr.barHeld==3 && !bikeAimVehicle,"two-hand grip");
+    brakeSweep(17);
     read(.07,0,0,0,0);
     check(read(.21,0,1,0,1)==0 && !bikeAimVehicle,"grip alone drew in bike toggle mode");
     check(read(.21,0,1,.8f,1)==1 && !bikeTrigger && xr.barHeld==1 && bikeAimVehicle==17,"bike draw chord");
@@ -522,6 +631,15 @@ int main(int argc,char** argv) {
     };
     check(carRead(1,.13,3,.8f)==0 && xr.carControls.held==2 && delivered==.8f,"grab while accelerating");
     check(carRead(0,.13,3,.8f)==0 && xr.carControls.held==2,"wheel toggled on");
+    xr.actions.psvr2=!quest;xr.actions.questSystem=quest;
+    brakeSweep(21);
+    DriverBrake handoff;
+    check(!handoff.route(21,3,.8f,1000),"missing script swallowed LT");
+    handoff.read(21,1001);
+    check(handoff.route(21,1,.8f,1002) && handoff.route(21,0,.5f,1003) &&
+          handoff.read(21,1004)==.5f && !handoff.route(21,0,0,1005),"mid-brake steering release");
+    check(!handoff.route(21,1,.5f,1150) && !handoff.read(21,1151),"expired brake consumer");
+    std::puts("PASS bike and car analog L2 brake isolated from host LT and weapon equip");
     check(carRead(1,.20,3,.8f)==0 && !xr.carControls.aiming(),"pre-held accelerator equipped");
     carRead(1,.20,3,0);
     check(carRead(1,.20,3,.85f)==1 && !xr.carControls.held && !delivered,"draw just outside rim consumed R2");

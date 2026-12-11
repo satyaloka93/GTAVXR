@@ -45,6 +45,8 @@
 #include "wrist_calibration.h"
 #include "panel_placement.h" // build167 items 1/2
 #include "seat_settings_watch.h"
+#include "body_heading.h"
+#include "sense_brake.h"
 #include "seat_stabilizer.h" // PSVR2 build: vehicle seat position stabiliser
 #include "grip_latch.h" // PSVR2 build: vehicle grip toggle
 #include "bike_grips.h"
@@ -239,13 +241,21 @@ inline MeleeAudioEvents meleeAudio;
 inline std::atomic<uint64_t> weaponFitWanted{0},weaponFitHand{0};
 inline std::atomic<uint64_t> shotgunLightContext{0},shotgunLightRequest{0},shotgunSupport{0};
 inline std::atomic<unsigned> meleeMotionQuery{0};
+inline std::atomic<uint64_t> heldMeleeSample{0};
+inline unsigned heldMelee(uint64_t now){
+    const auto sample=heldMeleeSample.load();
+    const auto tick=sample>>3;
+    return now>=tick && now-tick<=150 ? unsigned(sample&7) : 0;
+}
+inline std::atomic<uint64_t> reloadClick{0};
 inline std::atomic<uint64_t> characterWheelSample{0},characterWheelOpened{0},palmImpact[2]{},pedDamageImpact[2]{},meleeSwingRequest[2]{};
+inline std::atomic<bool> senseGearRequested{false}, senseGunRequested{false};
 inline std::atomic<uint64_t> armedFeedback{0}, pendingShot{0};
-inline void weaponFeedback(unsigned family,unsigned mask,bool driver,uint64_t now){
+inline void weaponFeedback(unsigned family,unsigned mask,bool driver,uint64_t now,unsigned kind=0,unsigned gunMask=0){
     if(family==0 || family>3){armedFeedback=0;pendingShot=0;return;}
     const uint64_t context=(now<<8)|(driver ? 16u : 0u)|family;
-    armedFeedback=context;
-    if(mask==1 || mask==2)pendingShot=context|(mask<<2);
+    armedFeedback=context|((gunMask&3u)<<5);
+    if(mask==1 || mask==2)pendingShot=context|(mask<<2)|(std::clamp(kind,0u,4u)<<5);
 }
 // The OpenXR thread publishes one world-space right aim ray for the equipped driver.
 struct DrivebyTarget {
@@ -325,6 +335,30 @@ struct DrivebyTarget {
     }
 };
 inline DrivebyTarget drivebyTarget;
+
+// L2 normally reaches the host as gamepad LT. While steering, give the GTA
+// driver script its analog value and remove it from that shared aim input.
+struct DriverBrake {
+    std::mutex mutex;
+    int consumer=0, owner=0;
+    uint64_t polled=0, sampled=0;
+    float pressure=0;
+    float read(int vehicle,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        consumer=vehicle;polled=now;
+        return vehicle && vehicle==owner && now-sampled<=120 ? pressure : 0.f;
+    }
+    bool route(int vehicle,unsigned hands,float travel,uint64_t now){
+        std::lock_guard<std::mutex> lock(mutex);
+        const bool continuing=owner==vehicle && pressure>0 && travel>0 && now-sampled<=120;
+        if(!vehicle || vehicle!=consumer || now-polled>120 || (!hands && !continuing) || !std::isfinite(travel)){
+            owner=0;pressure=0;return false;
+        }
+        owner=vehicle;sampled=now;pressure=std::clamp(travel,0.f,1.f);
+        return true;
+    }
+};
+inline DriverBrake driverBrake;
 inline std::atomic<uint64_t> scopeFovSample{0};
 inline unsigned fireInput(uint64_t now){
     const auto sample=fireSample.load();
@@ -337,6 +371,7 @@ struct DrivingMotor {
     uint64_t tick=0,lastRadio=0;
     bool radio=false;
     float rpm=0,throttle=0;
+    unsigned gear=0;
 };
 inline std::mutex motorMutex;
 inline DrivingMotor motor;
@@ -417,6 +452,8 @@ struct Session {
     ready078::Gate startup;pose075::Pose reference;Actions actions;
     GxRumble nativeRumble{};uint64_t rumbleTick=0;
     gx_bike::BikeAudio bikeAudio;
+    gx_sense::Client senseBridge;
+    explicit Session(const wchar_t* senseChannel=gx_sense::mappingName):senseBridge(senseChannel) {}
     bool bikeHapticActive=false;
     uint64_t muteShotMotorsUntil=0, nextWeaponGain=0;
     unsigned previousWeaponTriggers=0, loggedShots=0;
@@ -435,7 +472,12 @@ struct Session {
         bool acquired=support>=0 && support!=lastSupportHand;
         if(support>=0){lastSupportHand=support;supportSeen=now;}
         else if(driving || now-supportSeen>70)lastSupportHand=-1;
-        if((shot || acquired) && now>=nextWeaponGain){weaponGain=gx_bike::hapticGain(false);nextWeaponGain=now+1000;}
+        if((shot || acquired || senseBridge.active) && now>=nextWeaponGain){weaponGain=gx_bike::hapticGain(false);nextWeaponGain=now+1000;}
+        if(senseBridge.active && weaponGain>0){
+            const unsigned gun=support>=0 ? (1u<<(1-support)) : unsigned((armed>>5)&3);
+            senseBridge.frame.gunMask=gun&out.active_hands&actions.triggerActive;
+            senseBridge.frame.gunPull=unsigned(std::clamp(std::lround(2.3f*weaponGain),1L,3L));
+        }
         unsigned triggers=0;
         for(unsigned h=0;h<2;++h){
             if((actions.triggerActive&(1u<<h)) && out.trigger[h]>=.3f)triggers|=1u<<h;
@@ -448,8 +490,20 @@ struct Session {
             // A pistol wrap puts both wrists next to the primary grip. Ownership
             // is more reliable than the script's nearest-wrist tie break.
             unsigned hand=support>=0 ? 1u-unsigned(support) : ((shot&8) ? 1u : 0u);
-            bool applied=actions.weapon_pulse(hand,shot&3,weaponGain,now);
-            if(applied && support>=0)actions.weapon_pulse(unsigned(support),shot&3,weaponGain,now,true);
+            bool applied=false;
+            if(senseBridge.active && (out.active_hands&(1u<<hand)) && weaponGain>0){
+                auto& msg=senseBridge.frame;
+                ++msg.shotId; if(!msg.shotId)++msg.shotId;
+                msg.shotTick=uint32_t(now);msg.hand=hand;
+                msg.support=support>=0 && (out.active_hands&(1u<<unsigned(support)));
+                msg.kind=(shot>>5)&7;
+                if(!msg.kind)msg.kind=(shot&3)==3 ? gx_sense::Heavy : gx_sense::Single;
+                msg.shotLevel=unsigned(std::lround(std::clamp(weaponGain*.75f,0.f,1.f)*1000));
+                applied=true;
+            }else{
+                applied=actions.weapon_pulse(hand,shot&3,weaponGain,now);
+                if(applied && support>=0)actions.weapon_pulse(unsigned(support),shot&3,weaponGain,now,true);
+            }
             if(applied && loggedShots<12){
                 ++loggedShots;
                 log(std::string("WEAPON haptic hand=")+(hand ? "right" : "left")+
@@ -464,8 +518,11 @@ struct Session {
     }
     struct Swing {
         bool audible=false;uint64_t pendingContact=0;
-        float speed=0;
-        uint64_t sampledAt=0,nextQuery=0;
+        float speed=0, linearSpeed=0;
+        uint64_t sampledAt=0,nextQuery=0,toolContactUntil=0;
+        bool deliberateToolStroke(bool inStroke) const {
+            return inStroke ? linearSpeed>=.82f && speed>=1.f : linearSpeed>=1.30f && speed>=1.72f;
+        }
         GxPose last{};int64_t time=0;uint64_t fastUntil=0,nextImpact=0;
         void track(const GxPose& p,int64_t t,uint64_t now){
             if(t==time)return;
@@ -476,17 +533,20 @@ struct Session {
                 double speed2=(dx*dx+dy*dy+dz*dz)/(dt*dt);
                 const double dot=p.qx*last.qx+p.qy*last.qy+p.qz*last.qz+p.qw*last.qw;
                 const double wristSpeed=.20*2*std::acos(std::clamp(std::abs(dot),0.,1.))/dt;
-                const double moving=std::max(std::sqrt(speed2),wristSpeed);
-                speed=moving<15 ? float(speed+(moving-speed)*(1-std::exp(-dt/.022))) : 0.f;
+                const double linear=std::sqrt(speed2);
+                const double moving=std::max(linear,wristSpeed);
+                const double blend=1-std::exp(-dt/.022);
+                speed=moving<15 ? float(speed+(moving-speed)*blend) : 0.f;
+                linearSpeed=linear<15 ? float(linearSpeed+(linear-linearSpeed)*blend) : 0.f;
                 if(speed2>=1.5*1.5 && speed2<15*15)fastUntil=now+95;
                 else if(!(speed2<15*15))fastUntil=0;
-            }else{fastUntil=0;speed=0;}
+            }else{fastUntil=toolContactUntil=0;speed=linearSpeed=0;}
             last=p;time=t;
         }
     } swings[2];
     gx_psvr2::WeaponLight weaponLight;
     gx_psvr2::CharacterWheel characterWheel;
-    unsigned striking=0, closedFists=0,meleeHitLogs=0;
+    unsigned striking=0, closedFists=0,meleeHitLogs=0,meleeTool=0,meleeToolHand=0;
     uint64_t impactMuteUntil=0;
     bool strikePulse(unsigned h,uint64_t now,bool engineContact=false,bool damageReported=false){
         if(now<swings[h].nextImpact)return false;
@@ -494,7 +554,7 @@ struct Session {
         // An engine-confirmed melee contact already requires rapid motion and a closed grip.
         // Releasing the analog trigger on impact must not silence that contact.
         if(!damageReported)meleeAudio.publish(h,1,now,engineContact || (closedFists&(1u<<h))!=0);
-        bool delivered=actions.melee_impact(h,weaponGain,now);
+        bool delivered=actions.melee_impact(h,weaponGain,now,h==meleeToolHand ? meleeTool : 0);
         if(meleeHitLogs<240){
             ++meleeHitLogs;
             log("MELEE contact tick="+std::to_string(now)+" hand="+std::to_string(h)+
@@ -583,6 +643,9 @@ struct Session {
     uint64_t wheelTick=0,carEntered=0,carSettingsCheck=0,nextWheelTrace=0;
     gx_bars::Bars bikeBars;
     gx_bike::Grips bikeGrips;
+    gx_body_heading::Heading footHeading;
+    uint64_t nextFootHeadingLog=0;
+    bool bodyRelativeOnFoot=false;
     bool gripLatchEnabled=true, bikeBarsEnabled=true, bikeAlignView=true, bikeBodyFit=false;
     int bikeSensitivity=gx_bike_settings::sensitivity.initial;
     GxPose barTargets[2]{},bikeVisualGrip[2]{},gripCenter=gx_panel::identity();
@@ -1172,6 +1235,7 @@ struct Session {
         bikeSensitivity=gx_bike_settings::read(gx_bike_settings::sensitivity);
         bikeAlignView=gx_bike_settings::read(gx_bike_settings::alignView)!=0;
         bikeBodyFit=gx_bike_settings::riderPoseMode()!=0;
+        bodyRelativeOnFoot=gx_bike_settings::read(gx_bike_settings::bodyHeading)!=0;
         load_bike_trim(viewModel,false);
         {bool on=true;wchar_t lg[MAX_PATH];const DWORD gn=GetEnvironmentVariableW(L"LOCALAPPDATA",lg,MAX_PATH);FILE*gf=nullptr;
             if(gn&&gn<MAX_PATH&&!_wfopen_s(&gf,(std::wstring(lg)+L"\\GTAVXR-PSVR2\\gtavxr_grip_latch.txt").c_str(),L"r")&&gf){int v=1;if(fscanf_s(gf,"%d",&v)==1)on=v!=0;fclose(gf);}
@@ -1469,20 +1533,20 @@ struct Session {
             !panel && !overlayState.visible && !cheekyMenuOpen,wheelOpen && hapticNow-wheelOpen<100);
         characterWheelSample.store(axes ? (hapticNow<<17)|axes : 0);
         if(!axes)characterWheelOpened=0;
-        const bool footInput=motionControls && out.head_valid &&
+        const bool footGameplay=motionControls && out.head_valid &&
             !seatSeated.load() && !panel && !overlayState.visible && !cheekyMenuOpen &&
-            !actions.modifierActive && !(out.buttons&(GX_MENU|GX_LCLICK|GX_RCLICK)) &&
+            !(out.buttons&(GX_MENU|GX_LCLICK|GX_RCLICK)) &&
             stealthOnFoot.load() && hapticNow-crouchReportMs.load()<200;
+        const bool footInput=footGameplay && !actions.modifierActive;
         // Sample the press independently of the virtual pad so A remains UI confirm.
         // A held confirm must see a fresh release in gameplay before it can jump.
-        const bool jumpInput=footInput && (out.active_hands&2) && !(out.buttons&~GX_A) &&
-            out.grip[0]<.3f && out.grip[1]<.3f;
+        const bool jumpInput=footGameplay && !actions.remap.shiftLatch && (out.active_hands&2) && !(out.buttons&(GX_B|GX_X|GX_Y));
         if(!jumpInput)footJumpRequest=0;
         else if(jumpReady && (out.buttons&GX_A) && defaultFootPrimary())footJumpRequest=hapticNow;
         jumpReady=jumpInput && !(out.buttons&GX_A);
         sprintForward=footInput && (actions.stickActive&1) && out.stick[0][1]>(sprintForward ? .85f : .90f);
         const int sprintBits=(sprintForward ? footSprintForward : 0) |
-            (footInput && (out.buttons&GX_A) ? footPrimaryPressed : 0);
+            (jumpInput && (out.buttons&GX_A) ? footPrimaryPressed : 0);
         footSprintSample=sprintBits ? (hapticNow<<4)|sprintBits : 0;
         const bool leftClick=(out.buttons&GX_LCLICK)!=0;
         if(!motionControls || seatSeated.load())nativeDuckBlockedUntil=0;
@@ -1491,10 +1555,7 @@ struct Session {
             // Cover the release and its delayed pulse, then restore keyboard duck.
             nativeDuckBlockedUntil=hapticNow+500;
         lastStealthL3=motionControls && leftClick;
-        const bool stealthEligible=motionControls && out.head_valid && (actions.stickActive&2) && !seatSeated.load() &&
-            !panel && !overlayState.visible && !cheekyMenuOpen &&
-            stealthOnFoot.load() && hapticNow-crouchReportMs.load()<200 && !actions.modifierActive &&
-            !out.buttons && out.grip[0]<.30f && out.grip[1]<.30f;
+        const bool stealthEligible=footInput && (actions.stickActive&2) && !(out.buttons&(GX_A|GX_B|GX_X|GX_Y));
         if(!stealthEligible)stealthRequest=0;
         if(stealthFlick.update(stealthEligible,out.stick[1][0],out.stick[1][1]))stealthRequest=hapticNow;
         const auto car=current_car(hapticNow);
@@ -1508,6 +1569,11 @@ struct Session {
         }
         const auto engine=engineRunningTick.load();
         const bool engineOn=car.vehicle ? car.engine : bikeHaptics && engine && engine+200>hapticNow;
+        const bool previousSense=senseBridge.active;
+        senseBridge.begin(hapticNow,focused && actions.psvr2 && !panel && !overlayState.visible && !cheekyMenuOpen);
+        senseGunRequested.store(senseBridge.active,std::memory_order_relaxed);
+        senseGearRequested.store(senseBridge.active && bikeHaptics,std::memory_order_relaxed);
+        if(previousSense!=senseBridge.active)log(senseBridge.active ? "SENSE_HAPTICS route=toolkit" : "SENSE_HAPTICS route=openxr");
         if(update_weapon_haptics(out,focused && actions.psvr2,bikeHaptics,hapticNow))rumbleTick=0;
         const auto wanted=weaponFitWanted.load(std::memory_order_relaxed);
         if(wanted && hapticNow-wanted<125 && motionControls && !bikeHaptics && !panel &&
@@ -1515,18 +1581,58 @@ struct Session {
             int support=gx_support105::sample(supportPublication,out,actions.triggerActive,actions.gripActive);
             weaponFitHand=support>=0 ? (hapticNow<<2)|unsigned(support+1) : 0;
         }else weaponFitHand=0;
+        const auto click=reloadClick.exchange(0);
+        if(click && focused && motionControls && !panel && !overlayState.visible && !cheekyMenuOpen &&
+           !bikeHaptics && hapticNow-click<120 && supportPublication){
+            gx_support105::Snapshot ownership{};SIZE_T bytes=0;
+            if(ReadProcessMemory(GetCurrentProcess(),supportPublication,&ownership,sizeof(ownership),&bytes) &&
+               bytes==sizeof(ownership) && ownership.mask==3 && ownership.sequence<=out.sequence &&
+               out.sequence-ownership.sequence<=2){
+                for(unsigned h=0;h<2;++h){
+                    if(ownership.owners[1-h]!=gx_hand_context::WEAPON || ownership.owners[h]==gx_hand_context::WEAPON)continue;
+                    if(hapticNow>=nextWeaponGain){weaponGain=gx_bike::hapticGain(false);nextWeaponGain=hapticNow+1000;}
+                    if(weaponGain>0)actions.pulse(h,std::min(1.f,.66f*weaponGain),32000000);
+                }
+            }
+        }
         striking=0;closedFists=0;
-        bool impactEligible=motionControls && out.head_valid && !bikeHaptics && !panel &&
-            !overlayState.visible && !cheekyMenuOpen && !armedFeedback.load();
+        const unsigned heldTool=heldMelee(hapticNow);
+        const bool impactEligible=motionControls && out.head_valid && !seatSeated.load() && !bikeHaptics &&
+            !panel && !overlayState.visible && !cheekyMenuOpen && !armedFeedback.load();
+        const unsigned tool=impactEligible ? heldTool&3u : 0;
+        const unsigned toolHand=heldTool>>2;
+        if(tool!=meleeTool || (tool && toolHand!=meleeToolHand)){
+            for(unsigned h=0;h<2;++h){
+                swings[h].audible=false;swings[h].pendingContact=swings[h].toolContactUntil=0;meleeAudio.clear(h);
+            }
+        }
+        meleeTool=tool;meleeToolHand=toolHand;
         for(unsigned h=0;h<2;++h){
             auto contact=palmImpact[h].exchange(0);
             auto damage=pedDamageImpact[h].exchange(0);
-            // GTA has already recorded this player's unarmed hit. The script owns its
-            // victim audio. Share the hand cooldown with any preceding palm contact.
-            if(damage && impactEligible && (out.active_hands&(1u<<h)) && hapticNow-damage<=120)
+            // GTA's damage record can arrive after the controller stops.
+            const bool active=impactEligible && (out.active_hands&(1u<<h));
+            if(damage && active && (!heldTool || (tool && toolHand==h)) && hapticNow-damage<=120)
                 strikePulse(h,hapticNow,true,true);
             auto& motion=swings[h];
             const unsigned bit=1u<<(8+h);
+            if(heldTool){
+                meleeSwingRequest[h]=0;meleeMotionQuery.fetch_and(~bit);motion.pendingContact=0;
+                const bool sampled=active && tool && toolHand==h && hapticNow-motion.sampledAt<=65;
+                const bool swinging=sampled && motion.deliberateToolStroke(motion.audible);
+                if(swinging){
+                    striking|=1u<<h;
+                    motion.toolContactUntil=hapticNow+95;
+                    if(!motion.audible)meleeAudio.publish(h,0,hapticNow,false);
+                    if(hapticNow>=motion.nextImpact){
+                        if(hapticNow>=nextWeaponGain){weaponGain=gx_bike::hapticGain(false);nextWeaponGain=hapticNow+1000;}
+                        actions.melee_motion(h,motion.speed,weaponGain,hapticNow,tool);
+                    }
+                }
+                motion.audible=swinging;
+                if(!active)meleeAudio.clear(h);
+                continue;
+            }
             if(impactEligible && (out.active_hands & actions.gripActive & (1u<<h)) && out.grip[h]>=.65f &&
                hapticNow-motion.sampledAt<=50 && motion.speed>.35f){
                 if(hapticNow>=motion.nextQuery){
@@ -1617,11 +1723,26 @@ struct Session {
         bikeAudio.enable(mode==gx_bike::DrivingSource::Stereo);
         if(bikeHaptics){
             auto audio=bikeAudio.read();
-            if(mode==gx_bike::DrivingSource::Revs && hapticNow>=nextHapticGain){
+            if((senseBridge.active || mode==gx_bike::DrivingSource::Revs) && hapticNow>=nextHapticGain){
                 drivingGain=gx_bike::hapticGain();nextHapticGain=hapticNow+1000;
             }
             audio.frame=gx_bike::drivingFrame(mode,audio.frame,source.rpm,source.throttle,drivingGain,drivingGrips);
-            accepted=actions.audio_rumble(audio.frame);
+            if(senseBridge.active){
+                auto& msg=senseBridge.frame;
+                if(feedback && fresh && drivingGain>0){
+                    msg.vehicle=unsigned(source.vehicle);msg.gear=source.gear;
+                    msg.gripMask=drivingGrips&out.active_hands;
+                    msg.strength=unsigned(std::clamp(std::lround(drivingGain*6),1L,8L));
+                    for(unsigned h=0;h<2;++h){
+                        msg.level[h]=unsigned(std::lround(gx_haptic::bound(audio.frame.side[h].amplitude)*1000));
+                        msg.hz[h]=unsigned(std::clamp(audio.frame.side[h].hz,0.f,250.f));
+                    }
+                }
+                gx_sense::applyBrake(msg,car.vehicle || (gripVehicle && script_vehicle()==3),
+                    drivingGrips,out.active_hands&actions.triggerActive,out.trigger[0],drivingGain);
+                // A continuous OpenXR road envelope expires on its own after handoff.
+                accepted=true;
+            }else accepted=actions.audio_rumble(audio.frame);
             if(hapticNow-bikeHapticCheck>=5000){
                 bikeHapticCheck=hapticNow;
                 log(std::string(car.vehicle ? "CAR haptics held=" : "BIKE haptics held=")+std::to_string(drivingGrips)+" continuous_xr_calls="+
@@ -1632,6 +1753,14 @@ struct Session {
                     std::to_string(audio.frame.side[1].amplitude));
             }
         }
+        // Haptics and the rider firing guard above need the original trigger sample.
+        const bool brakeInput=motionControls && seatSeated.load() && !panel && !overlayState.visible &&
+            !cheekyMenuOpen && (out.active_hands&actions.triggerActive&1);
+        const int brakeVehicle=car.vehicle ? (carSteering && hapticNow<=car.tick+150 ? car.vehicle : 0)
+                                           : (script_vehicle()==3 ? gripVehicle : 0);
+        if(driverBrake.route(brakeInput ? brakeVehicle : 0,drivingGrips,out.trigger[0],hapticNow))
+            out.trigger[0]=0;
+        senseBridge.finish();
         if(!accepted && !compact_logging && (frame<=5 || frame%120==0))
             log("NATIVE_HAPTIC_UNAVAILABLE frame="+std::to_string(frame));
         spatialOwnerGate.owners(out);
@@ -1715,7 +1844,11 @@ struct Session {
         float spatial[]={gx_haptic::spatial(v,0),gx_haptic::spatial(v,1)};
         unsigned impacts=0;
         for(unsigned h=0;h<2;++h){
-            if(spatial[h]>0 && (striking&(1u<<h)) && hapticNow<=swings[h].fastUntil){
+            const auto& swing=swings[h];
+            const bool recent=meleeTool ? h==meleeToolHand && heldMelee(hapticNow) &&
+                swing.toolContactUntil && hapticNow<=swing.toolContactUntil :
+                (striking&(1u<<h)) && swing.fastUntil && hapticNow<=swing.fastUntil;
+            if(spatial[h]>0 && recent){
                 strikePulse(h,hapticNow,true);
                 impacts|=1u<<h;
             }
@@ -1784,6 +1917,7 @@ struct Session {
             f.display_time==timing.predictedDisplayTime&&camera&&out.size==sizeof(out)&&out.version==1,"HANDS_FRAME_ABI");
         out={};out.size=sizeof(out);out.version=1;out.frame=frame;out.generation=generation;out.display_time=f.display_time;
         if(!visible||!anchored||state!=XR_SESSION_STATE_FOCUSED){
+            footWristTargets.capture(out,false,GetTickCount64());
             if(drivebyOwner)drivebyTarget.publish(drivebyOwner,nullptr,0);
             return;
         }
@@ -1818,7 +1952,10 @@ struct Session {
             (shoulderGrip || gx_holster::nearShoulder(pod(shared086::midpoint(pose(f.eyes[0]),pose(f.eyes[1]))),hudGrip[1],1));
         if(wheelPose){out.valid_mask|=2;visual[1]=hudGrip[1];}
         hand_world(f,camera,out,visual);
-        pedContact.positions(out,!seatSeated.load() && !panel && !overlayState.visible && !cheekyMenuOpen,GetTickCount64());
+        const auto handTick=GetTickCount64();
+        const bool footHands=!seatSeated.load() && !panel && !overlayState.visible && !cheekyMenuOpen;
+        footWristTargets.capture(out,footHands && !markerVehicle && !carIdentity,handTick);
+        pedContact.positions(out,footHands,handTick);
         if(drivebyOwner){
             GxHandTargets aim{};
             aim.valid_mask=actions.locate(space,f.display_time,aim.local,true,2);
@@ -1893,6 +2030,11 @@ struct Session {
     }
 #include "frame_finish.inl"
     void close() {
+        driverBrake.read(0,GetTickCount64());
+        driverBrake.route(0,0,0,GetTickCount64());
+        senseGunRequested=false;
+        senseGearRequested=false;
+        senseBridge.close();
         clear_scope_tracking();
         select_driveby(0);
         sprintForward=false;footSprintSample=0;jumpReady=false;footJumpRequest=0;

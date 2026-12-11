@@ -27,6 +27,7 @@
 #include "eye_chain_vs_bytes.h"
 #include "eye_chain_ps_bytes.h"
 #include "eye_chain_cas_ps_bytes.h"
+#include "cheeky_regen.h"
 
 namespace gx_chain {
 using Microsoft::WRL::ComPtr;
@@ -271,6 +272,9 @@ public:
         pendingDepth_.Reset();
     }
     bool pending() const { return pendingSet_ || pendingDepth_; }
+    void prepare_regen(int mode,const gx_regen::Stereo& centers) {
+        regen_.prepare(state_==gx_eye_chain::CHAIN ? mode : 0,centers,dev12_.Get(),queue_.Get(),sayer());
+    }
     void status(GxEyeChainStatus& s) const
     {
         memset(&s, 0, sizeof(s)); s.size = sizeof(s); s.version = 1; s.state = state_; s.neural_active = nrReady_ && nrWanted_ ? 1u : 0u;
@@ -301,6 +305,7 @@ public:
     void close()
     {
         if(queue_ && fence12_ && event_) { const UINT64 v = ++value_; if(SUCCEEDED(queue_->Signal(fence12_.Get(), v))) wait(v, 2000); }
+        regen_.close();
         for(auto& e : eyes_) {
             if(e.srH && sr_.ready) sr_.release(e.srH); if(e.srP && sr_.ready) sr_.destroy(e.srP);
             if(e.nrH && nr_.ready) nr_.release(e.nrH); if(e.nrP && nr_.ready) nr_.destroy(e.nrP);
@@ -332,6 +337,7 @@ private:
     // D3D11 side per slot: disjoint + capture start/end + return start/end (read without waiting when the slot comes back)
     struct Times11 { ComPtr<ID3D11Query> disjoint, t[4]; bool pending = false; } t11_[kSlots];
     Forwarder sr_, nr_; Eye eyes_[2]; Blitter blit_;
+    gx_regen::Effect regen_;
     GxEyeGuides pending_{}; ComPtr<ID3D11Resource> pendingDepth_; bool pendingSet_ = false, pendingHas_ = false;
     bool configured_ = false, srOn_ = false, nrReady_ = false, nrWanted_ = false, nrTried_ = false;
     unsigned histTotal_ = 0, histReset_ = 0, histGame_ = 0, histStale_ = 0;
@@ -635,6 +641,7 @@ private:
         // completes its fences, so the game's queue is never left waiting on a value nobody will signal)
         Hr(queue_->Wait(fence12_.Get(), inputs), "queue_wait");
         ID3D12CommandList* l[] = {list_.Get()}; queue_->ExecuteCommandLists(1, l);
+        regen_.apply(eyeIndex,e.out12.Get(),sayer());
         const UINT64 done = ++value_; Hr(queue_->Signal(fence12_.Get(), done), "queue_signal"); slotValue_[slot] = done; slotTimed_[slot] = timing;
         Hr(dev12_->GetDeviceRemovedReason(), "d3d12_removed");
         e.history = true; if(nrRun) e.nrHistory = true;

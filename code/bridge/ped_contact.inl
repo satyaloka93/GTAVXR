@@ -62,3 +62,27 @@ struct PedContactHands {
     }
 };
 inline PedContactHands pedContact;
+
+// On demand for the on-foot Stun Rod draw pose. Capture before contact offsets.
+struct FootWristTargets {
+    std::atomic<uint64_t> requested{0};
+    std::mutex mutex;
+    uint64_t sampled=0;
+    unsigned mask=0;
+    float world[32]{};
+
+    void capture(const GxHandTargets& hands,bool available,uint64_t now){
+        if(now-requested.load(std::memory_order_relaxed)>=100)return;
+        std::lock_guard<std::mutex> lock(mutex);
+        sampled=now;mask=available ? hands.valid_mask&3u : 0u;
+        for(unsigned h=0;h<2;++h)if(mask&(1u<<h))
+            for(unsigned k=0;k<16;++k)world[16*h+k]=float(hands.world[h][k]);
+    }
+    int read(float* out,uint64_t now){
+        const auto previous=requested.exchange(now,std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(mutex);
+        if(now-previous>=100 || now-sampled>=75)return 0;
+        std::copy_n(world,32,out);return int(mask);
+    }
+};
+inline FootWristTargets footWristTargets;

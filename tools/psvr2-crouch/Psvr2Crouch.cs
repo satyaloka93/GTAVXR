@@ -95,7 +95,7 @@ public class GtavxrPsvr2Crouch : Script
     bool contactExport = Environment.GetEnvironmentVariable("GTAVXR_DIAGNOSTIC") == "1";
     const int BikeSampleMs = 40; // bridge expires marker reports at 150 ms
     int lastSampleTime,lastFootAttempt,classifiedVehicle;
-    bool cycleVehicle,carVehicle;
+    bool cycleVehicle,quadVehicle,carVehicle;
     int wheelIndex=-1,reportedCar;
     bool wheelExport=true,wheelMeasured;
     EntityBone wheelBone;
@@ -127,7 +127,14 @@ public class GtavxrPsvr2Crouch : Script
     static extern void GtavxrPsvr2WeaponFeedback1(int family,int handMask,int driver);
     readonly OutputArgument recoilClip=new OutputArgument();
     readonly WeaponShotFeedback shotFeedback=new WeaponShotFeedback();
-    int recoilFamily;
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern void GtavxrPsvr2WeaponFeedback2(int family,int handMask,int driver,int kind);
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern int GtavxrPsvr2WeaponFeedback3(int family,int handMask,int driver,int kind,int gunMask);
+    bool pullExport=true,wantGun,extendedShot=true;
+    int sampledPed,nextGunSample,pullHand;
+    uint sampledWeapon;
+    int recoilFamily, senseShot;
 
     [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
     static extern int GtavxrPsvr2DriverFireAim1(int vehicle,[Out] float[] ray);
@@ -164,6 +171,9 @@ public class GtavxrPsvr2Crouch : Script
             awaitingImpact=showingTrace=false;
             var group=(WeaponGroup)Function.Call<uint>(Hash.GET_WEAPONTYPE_GROUP,weapon);
             firearm=DrivingFireGuard.IsFirearm(group);
+            senseShot=group==WeaponGroup.Shotgun ? 4 :
+                group==WeaponGroup.SMG || group==WeaponGroup.AssaultRifle || group==WeaponGroup.MG || weapon==0x22D8FE39u ? 2 :
+                group==WeaponGroup.Sniper || group==WeaponGroup.Heavy ? 3 : 1;
             recoilFamily=group==WeaponGroup.SMG || group==WeaponGroup.Stungun ? 1 :
                 group==WeaponGroup.Shotgun || group==WeaponGroup.Sniper || group==WeaponGroup.Heavy ? 3 : 2;
             if(firearm){
@@ -340,6 +350,40 @@ public class GtavxrPsvr2Crouch : Script
         catch(EntryPointNotFoundException){bikePhoneExport=false;}
     }
 
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern float GtavxrDriverBrake1(int vehicle);
+    bool brakeExport=true;
+    float stickBrakeAmount;
+    int brakeLogVehicle,brakeLogCount;
+    bool braking;
+    void ApplyDriverBrake(int input){
+        int vehicle=reportedCar!=0 ? reportedCar : lastBike;
+        if(!brakeExport || vehicle==0 || vehicle!=classifiedVehicle || Game.IsPaused){braking=false;return;}
+        float pressure;
+        try{pressure=GtavxrDriverBrake1(vehicle);}
+        catch(EntryPointNotFoundException){brakeExport=false;return;}
+        if(!(pressure>0)){braking=false;return;}
+        Ped ped=Game.Player.Character;
+        if(ped==null || !ped.Exists() || !ped.IsAlive ||
+           Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT,vehicle,-1,false)!=ped.Handle ||
+           !Function.Call<bool>(Hash.IS_PLAYER_CONTROL_ON,Game.Player.Handle))return;
+        Control brake=cycleVehicle ? Control.VehiclePushbikeRearBrake : Control.VehicleBrake;
+        if((input&16)==0){
+            Function.Call(Hash.DISABLE_CONTROL_ACTION,0,(int)Control.VehicleAim,true);
+            Function.Call(Hash.DISABLE_CONTROL_ACTION,0,(int)Control.Aim,true);
+        }
+        if(cycleVehicle)Function.Call(Hash.ENABLE_CONTROL_ACTION,0,(int)brake,true);
+        bool accepted=Function.Call<bool>(Hash.SET_CONTROL_VALUE_NEXT_FRAME,0,(int)brake,Math.Max(pressure,stickBrakeAmount));
+        if(brakeLogVehicle!=vehicle){brakeLogVehicle=vehicle;brakeLogCount=0;braking=false;}
+        if(!braking && brakeLogCount<4 && !String.IsNullOrEmpty(sessionDirectory)){
+            brakeLogCount++;
+            AimLog(String.Format(CultureInfo.InvariantCulture,
+                "L2 brake vehicle={0} control={1} pressure={2:F3} accepted={3} driveby={4}",
+                vehicle,brake,pressure,accepted,(input&16)!=0));
+        }
+        braking=true;
+    }
+
     void ApplyPhoneStick(){
         if(!phoneStickExport || classifiedVehicle==0)return;
         int hostPhone;
@@ -370,6 +414,7 @@ public class GtavxrPsvr2Crouch : Script
         if(DriverShotTrigger.DriveControl(y,driveVehicleType,out control,out amount) &&
            Function.Call<bool>(Hash.IS_PLAYER_CONTROL_ON,Game.Player.Handle) && !Game.IsPaused)
         {
+            if(y<0)stickBrakeAmount=amount;
             bool bicyclePhone = driveVehicleType == VehicleType.Bicycle && source == "phone";
             // Phone navigation can mask the bicycle action even with a full stick request.
             // GTA resets control overrides each frame. Restore only the requested pedal or brake.
@@ -444,10 +489,10 @@ public class GtavxrPsvr2Crouch : Script
         UpdateShotTrace(ped,now);
     }
 
-    internal static int HeldWeaponHand(Ped ped)
+    internal static int HeldWeaponHand(Ped ped,int missing=2)
     {
         int gun=Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,ped,0);
-        if(gun==0 || !Function.Call<bool>(Hash.DOES_ENTITY_EXIST,gun))return 2;
+        if(gun==0 || !Function.Call<bool>(Hash.DOES_ENTITY_EXIST,gun))return missing;
         int grip=Function.Call<int>(Hash.GET_ENTITY_BONE_INDEX_BY_NAME,gun,"Gun_GripR");
         Vector3 pivot=grip>=0 ? Function.Call<Vector3>(Hash.GET_WORLD_POSITION_OF_ENTITY_BONE,gun,grip)
                                 : Function.Call<Vector3>(Hash.GET_ENTITY_COORDS,gun,false);
@@ -470,11 +515,29 @@ public class GtavxrPsvr2Crouch : Script
             hand=shotFeedback.Observe(ped.Handle,weapon,driver,driver ? input&2 : input&3,
                 clip,Function.Call<bool>(Hash.IS_PED_SHOOTING,ped),Game.GameTime,shotInterval);
             if(hand==3)hand=HeldWeaponHand(ped);
+            if(wantGun){
+                int now=Environment.TickCount;
+                if(driver)pullHand=2;
+                else if(ped.Handle!=sampledPed || weapon!=sampledWeapon || unchecked(now-nextGunSample)>=0){
+                    pullHand=Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,ped) ? 0 : HeldWeaponHand(ped,0);
+                    sampledPed=ped.Handle;sampledWeapon=weapon;nextGunSample=unchecked(now+100);
+                }
+                if(driver)sampledPed=0;
+            }
         }else{
-            shotFeedback.Reset();
+            shotFeedback.Reset();pullHand=0;sampledPed=0;
             if(!recoilArmed)return;
         }
         recoilArmed=family!=0;
+        if(pullExport){
+            try{wantGun=GtavxrPsvr2WeaponFeedback3(family,hand,driver ? 1 : 0,senseShot,wantGun ? pullHand : 0)!=0;
+                if(!wantGun){sampledPed=0;pullHand=0;}return;}
+            catch(EntryPointNotFoundException){pullExport=false;}
+        }
+        if(extendedShot){
+            try{GtavxrPsvr2WeaponFeedback2(family,hand,driver ? 1 : 0,senseShot);return;}
+            catch(EntryPointNotFoundException){extendedShot=false;}
+        }
         try { GtavxrPsvr2WeaponFeedback1(family,hand,driver ? 1 : 0); }
         catch(EntryPointNotFoundException){recoilExport=false;}
     }
@@ -495,8 +558,10 @@ public class GtavxrPsvr2Crouch : Script
                 nextScopeFov=unchecked(now+50);
             }
         }
+        stickBrakeAmount=0;
         if((input&28)!=28)ApplyPhoneStick();
         ApplyDrivebyAim(input);
+        ApplyDriverBrake(input);
         ObserveWeaponFeedback(input);
         bool block = fireGuard.ObserveFrame(input);
         if (fireGuard.CheckOnFoot)
@@ -664,6 +729,7 @@ public class GtavxrPsvr2Crouch : Script
     static readonly Bone[] middleRoots = { Bone.SkelLeftFinger20, Bone.SkelRightFinger20 };
 
     const ulong IS_PED_STANDING_IN_COVER = 0x6A03BF943D767C93; // not in this SHVDN Hash enum
+    const ulong IS_THIS_MODEL_A_QUADBIKE = 0xCD8C08FA7D84C27E;
     bool bridge = true;
     bool gripExport = true;
     int lastBike;
@@ -780,6 +846,9 @@ public class GtavxrPsvr2Crouch : Script
     bool telemetryExport=true;
     [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
     static extern void GtavxrDrivingEngine1(int vehicle,int radio,float rpm,float throttle);
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern int GtavxrDrivingEngine2(int vehicle,int radio,float rpm,float throttle,int gear);
+    bool extendedMotor=true,wantGear;
     void ReportMotor(int vehicle){
         if(!telemetryExport || (vehicle==0 && motorVehicle==null))return;
         if(vehicle==0 || motorVehicle==null || motorVehicle.Handle!=vehicle)
@@ -789,6 +858,10 @@ public class GtavxrPsvr2Crouch : Script
                    Function.Call<bool>(Hash.IS_RADIO_RETUNING);
         float rpm=radio && motorVehicle!=null ? motorVehicle.CurrentRPM : 0;
         float throttle=radio && motorVehicle!=null ? motorVehicle.Throttle : 0;
+        if(extendedMotor){
+            try{wantGear=GtavxrDrivingEngine2(vehicle,radio ? 1 : 0,rpm,throttle,wantGear && motorVehicle!=null ? motorVehicle.CurrentGear : 0)!=0;return;}
+            catch(EntryPointNotFoundException){extendedMotor=false;}
+        }
         try{GtavxrDrivingEngine1(vehicle,radio ? 1 : 0,rpm,throttle);}
         catch(EntryPointNotFoundException){telemetryExport=false;}
     }
@@ -808,6 +881,8 @@ public class GtavxrPsvr2Crouch : Script
             bikeModel = Function.Call<uint>(Hash.GET_ENTITY_MODEL, bike);
             gripBones[0] = Function.Call<int>(Hash.GET_ENTITY_BONE_INDEX_BY_NAME, bike, "hbgrip_l");
             gripBones[1] = Function.Call<int>(Hash.GET_ENTITY_BONE_INDEX_BY_NAME, bike, "hbgrip_r");
+            VehicleRouteLog(String.Format(CultureInfo.InvariantCulture,
+                "vehicle={0} model={1:X8} grip_bones={2}/{3}",bike,bikeModel,gripBones[0],gripBones[1]));
         }
         lastBike = bike;
         if(engineExport){
@@ -876,6 +951,14 @@ public class GtavxrPsvr2Crouch : Script
     }
 
     readonly StickSprint sprint = new StickSprint();
+    int jumpReceipts,stealthReceipts;
+    void FootReceipt(string action,bool applied,int state){
+        if(String.IsNullOrEmpty(sessionDirectory))return;
+        string line=String.Format(CultureInfo.InvariantCulture,"{0} {1} applied={2} state={3}",
+            Game.GameTime,action,applied,state);
+        try{File.AppendAllText(Path.Combine(sessionDirectory,"foot-controls.log"),line+Environment.NewLine);}
+        catch(IOException){} catch(UnauthorizedAccessException){}
+    }
 
     void ApplyFootMovement(Ped player,int state,int controls,int now){
         const int forward=4,primary=8,jump=16;
@@ -884,8 +967,17 @@ public class GtavxrPsvr2Crouch : Script
             !Game.IsPaused && !Function.Call<bool>(Hash.IS_PAUSE_MENU_ACTIVE) &&
             !Function.Call<bool>(Hash.IS_WARNING_MESSAGE_ACTIVE) && !Function.Call<bool>(Hash.IS_CUTSCENE_ACTIVE) &&
             !Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,player) && !Function.Call<bool>(Hash.IS_HUD_COMPONENT_ACTIVE,19);
-        if(onFoot && (controls&jump)!=0 && Function.Call<bool>(Hash.IS_CONTROL_ENABLED,0,(int)Control.Jump))
-            Function.Call(Hash.SET_CONTROL_VALUE_NEXT_FRAME,0,(int)Control.Jump,1f);
+        if((controls&jump)!=0){
+            bool applied=false;
+            if(onFoot){
+                // The host can mask the stock jump action when assigning face
+                // buttons. Enable the requested action only on this game tick.
+                if(!Function.Call<bool>(Hash.IS_CONTROL_ENABLED,0,(int)Control.Jump))
+                    Function.Call(Hash.ENABLE_CONTROL_ACTION,0,(int)Control.Jump,true);
+                applied=Function.Call<bool>(Hash.SET_CONTROL_VALUE_NEXT_FRAME,0,(int)Control.Jump,1f);
+            }
+            if(jumpReceipts<8){jumpReceipts++;FootReceipt("Cross/A jump",applied,state);}
+        }
         bool requested=onFoot && (controls&forward)!=0 && (state&3)==0 && (controls&1)==0 &&
             !Function.Call<bool>(Hash.IS_PED_IN_COVER,player,false) && !Function.Call<bool>(Hash.IS_PLAYER_FREE_AIMING,Game.Player.Handle);
         if(sprint.Down(requested,now))
@@ -1015,14 +1107,24 @@ public class GtavxrPsvr2Crouch : Script
             if (Function.Call<bool>(Hash.IS_PED_IN_ANY_VEHICLE, p, false))
             {
                 vehicle = Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN,p,false);
-                if(vehicle!=classifiedVehicle){
+                bool changed=vehicle!=classifiedVehicle;
+                bool nativeBike=Function.Call<bool>(Hash.IS_PED_ON_ANY_BIKE,p);
+                if(changed){
                     classifiedVehicle=vehicle;
                     Vehicle current=p.CurrentVehicle;
                     driveVehicleType=current!=null ? current.Type : VehicleType.None;
-                    carVehicle=vehicle!=0 && Function.Call<bool>(Hash.IS_THIS_MODEL_A_CAR,Function.Call<uint>(Hash.GET_ENTITY_MODEL,vehicle));
+                    uint model=vehicle!=0 ? Function.Call<uint>(Hash.GET_ENTITY_MODEL,vehicle) : 0;
+                    bool nativeQuad=model!=0 && Function.Call<bool>((Hash)IS_THIS_MODEL_A_QUADBIKE,model);
+                    quadVehicle=UsesQuadBars(model,nativeQuad);
+                    carVehicle=model!=0 && !quadVehicle && Function.Call<bool>(Hash.IS_THIS_MODEL_A_CAR,model);
                     cycleVehicle=vehicle!=0 && Function.Call<int>(Hash.GET_VEHICLE_CLASS,vehicle)==13;
+                    int layout=vehicle!=0 ? Function.Call<int>(Hash.GET_VEHICLE_LAYOUT_HASH,vehicle) : 0;
+                    string route=UsesHandlebars(cycleVehicle,quadVehicle,nativeBike) ? "bars" : carVehicle ? "wheel" : "native";
+                    VehicleRouteLog(String.Format(CultureInfo.InvariantCulture,
+                        "vehicle={0} model={1:X8} layout={2:X8} type={3} native_bike={4} native_quad={5} route={6}",
+                        vehicle,model,layout,driveVehicleType,nativeBike,nativeQuad,route));
                 }
-                if (cycleVehicle || Function.Call<bool>(Hash.IS_PED_ON_ANY_BIKE, p))
+                if (UsesHandlebars(cycleVehicle,quadVehicle,nativeBike))
                 {
                     state = 4;
                     if (vehicle != 0 && Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT, vehicle, -1, false) == p.Handle)
@@ -1036,7 +1138,7 @@ public class GtavxrPsvr2Crouch : Script
             }
             else if (p.IsAlive && !Function.Call<bool>(Hash.IS_PED_IN_ANY_VEHICLE, p, true))
             {
-                classifiedVehicle=0;cycleVehicle=false;
+                classifiedVehicle=0;cycleVehicle=quadVehicle=carVehicle=false;
                 if(FootSampleDue(now) && bodyPose.NeedsFoot(p) && Function.Call<bool>(Hash.IS_PED_ON_FOOT,p) &&
                    Function.Call<bool>(Hash.IS_PED_STILL,p) && Function.Call<uint>(Hash.GET_SELECTED_PED_WEAPON,p)==0xA2719263u &&
                    !Function.Call<bool>(Hash.IS_CONTROL_PRESSED,0,24) && !Function.Call<bool>(Hash.IS_CONTROL_PRESSED,0,25))
@@ -1057,11 +1159,15 @@ public class GtavxrPsvr2Crouch : Script
         // The stock single-L3 gesture emits INPUT_DUCK. Disable that GTA action for
         // this frame, leaving the stick click available for cover, ability and chords.
         if((stealthControls & disableDuck)!=0) Function.Call(Hash.DISABLE_CONTROL_ACTION,0,36,true);
-        if((stealthControls & toggleStealth)!=0 && (state&16)!=0 && (state&3)!=2 &&
-           Function.Call<bool>(Hash.IS_PED_ON_FOOT,p) && Function.Call<bool>(Hash.IS_PLAYER_CONTROL_ON,Game.Player.Handle) &&
-           !Function.Call<bool>(Hash.IS_PAUSE_MENU_ACTIVE) && !Function.Call<bool>(Hash.IS_CUTSCENE_ACTIVE) &&
-           !Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,p) && !Function.Call<bool>(Hash.IS_HUD_COMPONENT_ACTIVE,19))
-            Function.Call(Hash.SET_PED_STEALTH_MOVEMENT,p,(state&3)!=1,"DEFAULT_ACTION");
+        if((stealthControls & toggleStealth)!=0){
+            bool allowed=(state&16)!=0 && (state&3)!=2 &&
+                Function.Call<bool>(Hash.IS_PED_ON_FOOT,p) && Function.Call<bool>(Hash.IS_PLAYER_CONTROL_ON,Game.Player.Handle) &&
+                !Game.IsPaused && !Function.Call<bool>(Hash.IS_PAUSE_MENU_ACTIVE) &&
+                !Function.Call<bool>(Hash.IS_WARNING_MESSAGE_ACTIVE) && !Function.Call<bool>(Hash.IS_CUTSCENE_ACTIVE) &&
+                !Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,p) && !Function.Call<bool>(Hash.IS_HUD_COMPONENT_ACTIVE,19);
+            if(allowed)Function.Call(Hash.SET_PED_STEALTH_MOVEMENT,p,(state&3)!=1,"DEFAULT_ACTION");
+            if(stealthReceipts<8){stealthReceipts++;FootReceipt("Right stick crouch",allowed,state);}
+        }
         ApplyFootMovement(p,state,stealthControls,now);
         if (bridge){ReportMotor(driverCar!=0 ? driverCar : driverBike);ReportWheel(driverCar,p);SamplePicture(vehicle,driverCar,p);}
         if (bridge) ReportBikePhone(driverBike,p);
@@ -1085,6 +1191,15 @@ public class GtavxrPsvr2Crouch : Script
         }
         else if (rideSamples != 0) FinishRide();
     }
+    internal static bool UsesHandlebars(bool bicycle,bool quad,bool nativeBike){return bicycle || quad || nativeBike;}
+    // Stryder uses the sport motorcycle layout on a quadbike vehicle object.
+    internal static bool UsesQuadBars(uint model,bool nativeQuad){return nativeQuad || model==0x11F58A5Au;}
+    void VehicleRouteLog(string line){
+        if(String.IsNullOrEmpty(sessionDirectory))return;
+        try{File.AppendAllText(Path.Combine(sessionDirectory,"vehicle-route.log"),
+            Environment.TickCount+" "+line+Environment.NewLine);}
+        catch(IOException){}catch(UnauthorizedAccessException){}
+    }
 }
 
 // Keep native input ownership separate from the task we insert. GTA may already
@@ -1095,6 +1210,198 @@ internal static class PhysicalMeleeAudio
     static extern uint GtavxrReadMeleeAudio1();
     [DllImport("gtavxr_native_openxr.dll", CallingConvention=CallingConvention.Cdecl)]
     static extern void GtavxrMeleeSwingHaptic1(uint hand,uint fistOnly);
+    [DllImport("gtavxr_native_openxr.dll", CallingConvention=CallingConvention.Cdecl)]
+    static extern void GtavxrHeldMelee1(uint hand,uint family);
+    [DllImport("gtavxr_native_openxr.dll", CallingConvention=CallingConvention.Cdecl)]
+    static extern void GtavxrPedDamageImpact1(uint hand);
+
+    internal struct MeleeVoice {
+        public readonly uint Family, Swing, Surface, Ped;
+        public MeleeVoice(uint family,uint swing,uint surface,uint ped){
+            Family=family;Swing=swing;Surface=surface;Ped=ped;
+        }
+    }
+    static readonly MeleeVoice Stick=new MeleeVoice(1,0x3BB07DADu,0x4BBF96C7u,0x89A423B1u);
+    const uint Bat=0x958A4A8Fu, BluntWhoosh=0x9A55A479u;
+    internal const uint StunRod=0xDAC00025u;
+
+    // DAT151 weapon/player and combat records, verified with the Legacy mixer.
+    // Knife variants share the game's blade impact. DLC weapons with a combat
+    // record use that weapon's own strike sounds.
+    internal static MeleeVoice Voice(uint weapon,bool meleeGroup){
+        switch(weapon){
+            case Bat: return new MeleeVoice(2,0x3E0B594Fu,0xCF4E2561u,0x73DE0E18u); // WEAPON_BAT
+            case 0x6589186Au: return new MeleeVoice(2,0x086522F1u,0x7A67601Fu,0x5399D682u); // WEAPON_CANDYCANE
+            case 0x99B507EAu: return new MeleeVoice(3,0x843A9239u,0x8A6E4FACu,0x65767729u); // WEAPON_KNIFE
+            case 0x92A27487u: return new MeleeVoice(3,0x8FC9A957u,0x8A6E4FACu,0x65767729u); // WEAPON_DAGGER
+            case 0xF9E6AA4Bu: return new MeleeVoice(3,0x8FC9A957u,0x8A6E4FACu,0x65767729u); // WEAPON_BOTTLE
+            case 0xDD5DF8D9u: return new MeleeVoice(3,0xB66E4D2Fu,0x215C6561u,0x4E196BABu); // WEAPON_MACHETE
+            case 0xDFE37640u: return new MeleeVoice(3,0x8FC9A957u,0x8A6E4FACu,0x65767729u); // WEAPON_SWITCHBLADE
+            case 0x678B81B1u: return new MeleeVoice(1,BluntWhoosh,0x4BBF96C7u,0x89A423B1u); // WEAPON_NIGHTSTICK
+            case 0x8BB05FD7u: return new MeleeVoice(1,0x9A55A479u,0xC5171374u,0xDFB2AFFFu); // WEAPON_FLASHLIGHT
+            case StunRod: return new MeleeVoice(1,0x9A55A479u,0xB87454A0u,0xE2633CBBu);
+            case 0x84BD7BFDu: return new MeleeVoice(2,0xF08F62E2u,0x9BFDCFC8u,0x8819CFABu); // WEAPON_CROWBAR
+            case 0x4E875F73u: return new MeleeVoice(2,0x9A55A479u,0x48A5BBD8u,0x566DC8D8u); // WEAPON_HAMMER
+            case 0x19044EE0u: return new MeleeVoice(2,0x9A55A479u,0x9A6F854Du,0x6ED9811Fu); // WEAPON_WRENCH
+            case 0xF9DCBF2Du: return new MeleeVoice(2,0xF08F62E2u,0x822C10DEu,0x2A241F0Au); // WEAPON_HATCHET
+            case 0xCD274149u: return new MeleeVoice(2,0xF08F62E2u,0x8C8CE704u,0x2A241F0Au); // WEAPON_BATTLEAXE
+            case 0x3813FC08u: return new MeleeVoice(2,0xF08F62E2u,0x822C10DEu,0x2A241F0Au); // WEAPON_STONE_HATCHET
+            case 0x440E4788u: return new MeleeVoice(2,0xF08F62E2u,0x525F5407u,0x525F5407u); // WEAPON_GOLFCLUB
+            case 0x94117305u: return new MeleeVoice(1,0xF08F62E2u,0x5CAAB739u,0x1D79BC94u); // WEAPON_POOLCUE
+            case 0xD8DF3C3Cu: return new MeleeVoice(1,0x26ED1980u,0x65D7B9C1u,0x7340A748u); // WEAPON_KNUCKLE
+            default:
+                return meleeGroup && weapon!=0xA2719263u ? Stick : default(MeleeVoice);
+        }
+    }
+    static bool heldRoute=true, heldPublished;
+    static int toolPlayer,toolHand=-1,toolHandDue,toolStroke,toolStrokeGameTime,toolHit,toolDamagePoll,toolSurfaceAt,toolWithdrawAt;
+    static uint toolWeapon;
+    static MeleeVoice toolVoice;
+    static readonly int[] toolVictims=new int[16],toolGameTimes=new int[16];
+    static int toolDamageCursor;
+    static readonly StunRodContact rodContact=new StunRodContact();
+
+    static void PublishTool(int hand,uint family){
+        if(!heldRoute || (family==0 && !heldPublished))return;
+        try{GtavxrHeldMelee1(unchecked((uint)hand),family);heldPublished=family!=0;}
+        catch(EntryPointNotFoundException){heldRoute=false;}
+    }
+    static void ClearTool(){
+        PublishTool(-1,0);
+        if(toolWeapon==StunRod)rodContact.Reset();
+        toolHand=-1;toolHandDue=toolStroke=toolStrokeGameTime=toolHit=toolSurfaceAt=toolWithdrawAt=0;toolPlayer=0;toolWeapon=0;
+    }
+    static bool ToolRecently(int stamp,int now,int age){
+        return stamp!=0 && unchecked((uint)(now-stamp))<(uint)age;
+    }
+    static bool BluntToolAudio(uint weapon){return weapon==Bat || weapon==0x678B81B1u || weapon==StunRod;}
+    internal static uint SwingLayer(uint weapon){return weapon==Bat ? BluntWhoosh : 0u;}
+    static void ToolSound(Ped player,int hand,int victim,bool pedestrian,int now){
+        if(ToolRecently(toolHit,now,185))return;
+        toolHit=now;
+        uint cue=pedestrian ? toolVoice.Ped : toolVoice.Surface;
+        Play(-1,cue,player.Handle);
+        if(pedestrian && victim!=0){
+            if(toolVoice.Ped==0x65767729u)toolWithdrawAt=now;
+            else if(toolVoice.Family!=3)Play(-1,PedResponse,victim);
+        }
+        ImpactLog(hand,victim,pedestrian,String.Format(CultureInfo.InvariantCulture,"weapon_{0:X8} cue={1:X8}",toolWeapon,cue));
+    }
+    static void ToolDamage(Ped player,int hand,int now,bool nativeAction){
+        if(!ToolRecently(toolStroke,now,450) || ToolRecently(toolDamagePoll,now,70))return;
+        toolDamagePoll=now;
+        int time=Game.GameTime;
+        foreach(Ped victim in World.GetNearbyPeds(player,3.1f)){
+            if(victim==null || victim.Handle==player.Handle || !victim.Exists())continue;
+            foreach(var hit in victim.DamageRecords){
+                if((uint)hit.WeaponHash!=toolWeapon || unchecked((uint)(time-hit.GameTime))>400 ||
+                   unchecked(toolStrokeGameTime-hit.GameTime)>120)continue;
+                var attacker=hit.Attacker;
+                if(attacker==null || attacker.Handle!=player.Handle)continue;
+                bool seen=false;
+                for(int i=0;i<toolVictims.Length;i++)
+                    seen|=toolVictims[i]==victim.Handle && toolGameTimes[i]==hit.GameTime;
+                if(seen)continue;
+                toolVictims[toolDamageCursor]=victim.Handle;toolGameTimes[toolDamageCursor]=hit.GameTime;
+                toolDamageCursor=(toolDamageCursor+1)%toolVictims.Length;
+                // Animated melee already plays its own impact. Confirm the
+                // controller pulse from the game damage record in either case.
+                toolSurfaceAt=0;
+                if(!nativeAction)ToolSound(player,hand,victim.Handle,true,now);
+                GtavxrPedDamageImpact1((uint)hand);
+                return;
+            }
+        }
+    }
+    static void ArmedTick(Ped player,uint weapon,uint events,int now){
+        if(toolPlayer!=player.Handle || toolWeapon!=weapon){
+            ClearTool();toolPlayer=player.Handle;toolWeapon=weapon;
+            toolVoice=Voice(weapon,Function.Call<uint>(Hash.GET_WEAPONTYPE_GROUP,weapon)==0xD49321D4u);
+            events=0;
+        }
+        if(!heldRoute || toolVoice.Family==0)return;
+        if(toolHandDue==0 || unchecked(now-toolHandDue)>=0){
+            int previous=toolHand;
+            toolHand=GtavxrPsvr2Crouch.HeldWeaponHand(player,0)-1;
+            toolHandDue=now+105;
+            if(previous!=toolHand){
+                events=0;toolStroke=toolSurfaceAt=toolWithdrawAt=0;
+                if(weapon==StunRod)rodContact.Reset();
+            }
+        }
+        if(toolHand<0 || ButtonMelee(player)){
+            if(weapon==StunRod)rodContact.Reset();
+            PublishTool(-1,0);toolStroke=toolSurfaceAt=toolWithdrawAt=0;return;
+        }
+        PublishTool(toolHand,toolVoice.Family);
+        uint active=(events>>(4*toolHand))&3;
+        // Some blunt-weapon reactions set the native melee animation flag
+        // during a tracked stroke. ButtonMelee above owns the stock audio path.
+        bool nativeAction=!BluntToolAudio(weapon) && Function.Call<bool>(Hash.IS_PED_PERFORMING_MELEE_ACTION,player);
+        if((active&1)!=0){
+            toolStroke=now;toolStrokeGameTime=Game.GameTime;
+            if(!nativeAction){
+                Play(-1,toolVoice.Swing,player.Handle);
+                // The bat's own whoosh is quiet in the live mix. Layer the native
+                // blunt-weapon air cue which is already audible on the nightstick.
+                uint swingLayer=SwingLayer(weapon);
+                if(swingLayer!=0)Play(-1,swingLayer,player.Handle);
+                Exhale(player);
+                if(BluntToolAudio(weapon))ImpactLog(toolHand,0,false,String.Format(CultureInfo.InvariantCulture,
+                    "swing_{0:X8} cue={1:X8} layer={2:X8}",weapon,toolVoice.Swing,swingLayer));
+            }
+        }
+        if(weapon==StunRod){
+            RodDamage(player,now);
+            return;
+        }
+        // A damage record identifies a struck ped even after the weapon stops.
+        // Process it before a lower-specificity collision, then use the
+        // native spatial contact for surfaces and props.
+        if(nativeAction)toolSurfaceAt=toolWithdrawAt=0;
+        if(toolWithdrawAt!=0 && !ToolRecently(toolWithdrawAt,now,135)){
+            toolWithdrawAt=0;
+            Play(-1,0x658BF913u,player.Handle); // GTA's knife_withdraw response.
+        }
+        else if((active&2)!=0 && toolSurfaceAt==0 && ToolRecently(toolStroke,now,450) &&
+                !ToolRecently(toolHit,now,185))toolSurfaceAt=now;
+        ToolDamage(player,toolHand,now,nativeAction);
+        // Let a delayed GTA damage receipt identify the struck ped before
+        // classifying a contact as a wall or prop.
+        if(toolSurfaceAt!=0 && !ToolRecently(toolSurfaceAt,now,105)){
+            toolSurfaceAt=0;
+            ToolSound(player,toolHand,0,false,now);
+        }
+    }
+    static void RodDamage(Ped player,int now){
+        if(player.IsRagdoll){rodContact.Reset();return;}
+        ShapeTestResult hit;
+        if(!rodContact.Update(player,toolHand,now,toolStroke,out hit))return;
+        Entity entity;
+        Ped victim=hit.TryGetHitEntity(out entity) ? entity as Ped : null;
+        int target=victim==null?0:victim.Handle;
+        if(victim!=null && victim.Exists() && victim.IsAlive){
+            // Preserve a hit already delivered by the game's physical melee.
+            bool nativeHit=false;
+            foreach(var receipt in victim.DamageRecords){
+                if((uint)receipt.WeaponHash!=StunRod || unchecked((uint)(Game.GameTime-receipt.GameTime))>450 ||
+                   unchecked(toolStrokeGameTime-receipt.GameTime)>80)continue;
+                var attacker=receipt.Attacker;
+                if(attacker!=null && attacker.Handle==player.Handle){nativeHit=true;break;}
+            }
+            int health=victim.Health;
+            if(!nativeHit){
+                Function.Call(Hash.APPLY_DAMAGE_TO_PED,victim,rodContact.Damage,false,0);
+                if(victim.IsAlive && victim.Health<health)
+                    Function.Call(Hash.SET_PED_TO_RAGDOLL,victim,500,850,2,false,false,false);
+            }
+            ImpactLog(toolHand,target,true,String.Format(CultureInfo.InvariantCulture,
+                "stun_rod_contact native={0} health={1}->{2}",nativeHit,health,victim.Health));
+        }
+        toolSurfaceAt=0;
+        ToolSound(player,toolHand,target,victim!=null,now);
+        GtavxrPedDamageImpact1((uint)toolHand);
+    }
     static int breathPlayer,lastBreath;
     static void Exhale(Ped player){
         int now=Environment.TickCount;
@@ -1159,7 +1466,7 @@ internal static class PhysicalMeleeAudio
         // A native hit can precede the palm solver or put the pedestrian into ragdoll.
         // Query once on that impact. A wall or prop in front of a pedestrian owns the hit.
         Vector3 wrist=Function.Call<Vector3>(Hash.GET_PED_BONE_COORDS,player,hand==0?0x49d9:0xdead,0f,0f,0f);
-        Vector3 knuckle=Function.Call<Vector3>(Hash.GET_PED_BONE_COORDS,player,hand==0?0x67f2:0xe5f2,0f,0f,0f);
+        Vector3 knuckle=Function.Call<Vector3>(Hash.GET_PED_BONE_COORDS,player,hand==0?(int)GTA.Bone.SkelLeftFinger20:(int)GTA.Bone.SkelRightFinger20,0f,0f,0f);
         Vector3 dir=knuckle-wrist;
         if(dir.LengthSquared()<.000025f)return 0;
         dir.Normalize();
@@ -1175,30 +1482,153 @@ internal static class PhysicalMeleeAudio
     internal static void Play(int id,uint cue,int source){
         Function.Call((Hash)0x5B9853296731E88DUL,id,cue,source,cue==ClothSwing?ClothSwingSet:0u,false,0);
     }
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern uint GtavxrManualChamberState1(out ulong token);
+    static ulong chamberToken;
+    static uint chamberWeapon,chamberState;
+    static bool chamberAvailable=true;
+    // DAT151 audio item -> player weapon -> ReloadSounds -> DAT54 chamber entry.
+    static uint ChamberSet(uint weapon){
+        switch(weapon){
+            case 0x1B06D571u: return 0xA2BE26FBu; // pistol
+            case 0x5EF9FEC4u: return 0xA2BE26FBu; // combatpistol
+            case 0x22D8FE39u: return 0xA2BE26FBu; // appistol
+            case 0x99AEEB3Bu: return 0x8F1A65B1u; // pistol50
+            case 0xC1B3C3D1u: return 0x497D2B9Eu; // revolver
+            case 0x13532244u: case 0x14E5AFD5u: return 0xE99DEC64u; // Micro SMG and audio_item_tec_pistol
+            case 0x2BE6766Bu: return 0x09134F95u; // smg
+            case 0xEFE7E2DFu: return 0x5B519B63u; // assaultsmg
+            case 0xBD248B55u: return 0x17B169E5u; // minismg
+            case 0xBFEFFF6Du: return 0x5B519B63u; // assaultrifle
+            case 0x83BF0278u: return 0x5B519B63u; // carbinerifle
+            case 0xAF113F99u: return 0x5B519B63u; // advancedrifle
+            case 0xC78D71B4u: return 0x55BFD9EDu; // heavyrifle
+            case 0x9D07F764u: return 0xF1250A48u; // mg
+            case 0x7FD62962u: return 0xF1250A48u; // combatmg
+            case 0x1D073A89u: return 0x43BF158Bu; // pumpshotgun
+            case 0x7846A318u: return 0x2FDAF3AAu; // sawnoffshotgun
+            case 0xE284C527u: return 0x846B3E6Fu; // assaultshotgun
+            case 0x9D61E50Fu: return 0x846B3E6Fu; // bullpupshotgun
+            case 0x12E82D3Du: return 0xBFFFDCA5u; // autoshotgun
+            case 0x05FC3C11u: return 0xA800F7C9u; // sniperrifle
+            case 0x0C472FE2u: return 0x477C5BD5u; // heavysniper
+            case 0xA284510Bu: return 0x050F293Du; // grenadelauncher
+            case 0x0781FE4Au: return 0xE333EA6Cu; // compactlauncher
+            case 0x6D544C99u: return 0x050F293Du; // railgun
+            default:return 0;
+        }
+    }
+    internal static bool ChamberClosed(uint before,uint after){
+        return (before&1)!=0 && (before&6)!=0 && (before&8)==0 &&
+               (after&31)==25;
+    }
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern void GtavxrReloadClick1();
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    static extern uint GetPrivateProfileInt(string section,string key,int fallback,string file);
+    static readonly string reloadSettings=Environment.GetEnvironmentVariable("GTAVXR_VR_SETTINGS");
+    static int nextHelpCheck,guideGun,guideMag=-1,guideChamber=-1;
+    static bool helpGlow;
+    static int reloadLogLines;
+    static uint feedbackWeapon;
+    static bool rifleFeedback;
+    internal static uint RifleCue(uint before,uint after){
+        uint oldMag=before>>5,mag=after>>5;
+        if((before&1)==0 || (after&1)==0 || oldMag==5 || mag==5)return 0;
+        if(oldMag==0 && mag==1)return 0x42488321u; // magazine out
+        if((oldMag==2 || oldMag==3) && (mag==4 || mag==0))return 0xB8F361C5u; // seated
+        if(ChamberClosed(before,after))return 0x304960F8u;
+        return 0;
+    }
+    static int Part(int gun,string first,string second){
+        int bone=Function.Call<int>(Hash.GET_ENTITY_BONE_INDEX_BY_NAME,gun,first);
+        return bone>=0?bone:Function.Call<int>(Hash.GET_ENTITY_BONE_INDEX_BY_NAME,gun,second);
+    }
+    static void RifleGuide(Ped player,uint state){
+        uint mag=state>>5;
+        bool inserting=mag==2 || mag==3;
+        if(!inserting && ((state&31)!=17 && (state&31)!=21))return;
+        int now=Environment.TickCount;
+        if(nextHelpCheck==0 || unchecked(now-nextHelpCheck)>=0){
+            helpGlow=!String.IsNullOrEmpty(reloadSettings) && GetPrivateProfileInt("VR","help_glow150",1,reloadSettings)!=0;
+            nextHelpCheck=unchecked(now+500);
+        }
+        if(!helpGlow)return;
+        bool atMagazine=inserting || player.Weapons.Current.AmmoInClip<=0;
+        int gun=Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,player,false);
+        if(gun==0)return;
+        if(gun!=guideGun){
+            guideGun=gun;guideMag=Part(gun,"WAPClip","gun_magazine");
+            guideChamber=Part(gun,"gun_bolt","gun_vfx_eject");
+        }
+        int part=atMagazine?guideMag:guideChamber;
+        if(part<0)return;
+        var pos=Function.Call<Vector3>(Hash.GET_WORLD_POSITION_OF_ENTITY_BONE,gun,part);
+        Function.Call(Hash.DRAW_MARKER,28,pos.X,pos.Y,pos.Z,0f,0f,0f,0f,0f,0f,
+            .022f,.022f,.022f,255,210,20,195,false,false,2,false,0,0,false);
+    }
+    static void ChamberTick(Ped player,uint weapon){
+        ulong token;uint state;
+        if(!chamberAvailable)return;
+        try{state=GtavxrManualChamberState1(out token);}
+        catch(EntryPointNotFoundException){chamberAvailable=false;return;}
+        if(weapon!=feedbackWeapon){
+            feedbackWeapon=weapon;guideGun=0;
+            rifleFeedback=Function.Call<uint>(Hash.GET_WEAPONTYPE_GROUP,weapon)==0x39D5C192u;
+        }
+        if(rifleFeedback && (weapon!=chamberWeapon || state!=chamberState) &&
+           reloadLogLines<450 && !String.IsNullOrEmpty(diagnosticDir)){
+            reloadLogLines++;
+            try{File.AppendAllText(Path.Combine(diagnosticDir,"rifle-reload.log"),String.Format(CultureInfo.InvariantCulture,
+                "{0} weapon={1:X8} machine={2} mag={3} slide={4} loaded={5}\n",Environment.TickCount,weapon,
+                state&1,state>>5,(state>>1)&3,(state>>3)&1));}
+            catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+        if(rifleFeedback && state!=0)RifleGuide(player,state);
+        if(state!=0 && token==chamberToken && weapon==chamberWeapon){
+            uint cue=(rifleFeedback || weapon==0x14E5AFD5u)?RifleCue(chamberState,state):
+                (ChamberClosed(chamberState,state)?0x304960F8u:0u);
+            if(cue!=0){
+                uint set=ChamberSet(weapon);
+                if(rifleFeedback){
+                    if(set==0)set=0x5B519B63u; // Retail assault rifle reload set for unmapped variants.
+                    GtavxrReloadClick1();
+                }
+                if(set!=0){
+                    int gun=Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,player,false);
+                    Function.Call((Hash)0x5B9853296731E88DUL,-1,cue,gun!=0?gun:player.Handle,set,false,0);
+                }
+            }
+        }
+        chamberState=state;chamberWeapon=weapon;chamberToken=token;
+    }
     internal static void Tick(){
         if(!available)return;
         uint events;
         try{events=GtavxrReadMeleeAudio1();}
         catch(EntryPointNotFoundException){available=false;return;}
-        if(Game.IsPaused)return;
+        if(Game.IsPaused){chamberState=0;ClearTool();return;}
         Ped p=Game.Player.Character;
-        if(p==null || !p.Exists())return;
+        if(p==null || !p.Exists()){chamberState=0;ClearTool();return;}
         if(Function.Call<bool>(Hash.IS_CONTROL_PRESSED,0,140) || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_PRESSED,0,140)){
             lastButton=Environment.TickCount;lastButtonActor=p.Handle;
         }
-        if(events==0 || p.IsDead || p.IsInVehicle() || Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,p))return;
+        if(p.IsDead || p.IsInVehicle() || !Game.Player.CanControlCharacter ||
+           Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,p) || GtavxrPsvr2Crouch.NativeWeaponWheelOpen()){
+            chamberState=0;ClearTool();return;
+        }
+        uint weapon=Function.Call<uint>(Hash.GET_SELECTED_PED_WEAPON,p);
+        ChamberTick(p,weapon);
+        if(weapon!=0xA2719263u){ArmedTick(p,weapon,events,Environment.TickCount);return;}
+        ClearTool();
+        if(events==0)return;
         bool nativeAction=Function.Call<bool>(Hash.IS_PED_PERFORMING_MELEE_ACTION,p);
         if(nativeAction && p.Handle==lastButtonActor && unchecked((uint)(Environment.TickCount-lastButton))<750)return;
-        uint weapon=Function.Call<uint>(Hash.GET_SELECTED_PED_WEAPON,p);
-        bool unarmed=weapon==0xA2719263u;
-        if(!unarmed && Function.Call<uint>(Hash.GET_WEAPONTYPE_GROUP,weapon)!=0xD49321D4u)return;
-        int weaponHand=unarmed ? -1 : GtavxrPsvr2Crouch.HeldWeaponHand(p)-1;
         uint motion=events>>8;
         events&=255;
         for(int hand=0;hand<2;++hand,events>>=4){
-            if(!nativeAction && (motion&(1u<<hand))!=0)GtavxrMeleeSwingHaptic1((uint)hand,hand==weaponHand ? 0u : 1u);
-            uint active=events&3;
-            if(hand!=weaponHand)active&=events>>2;
+            if(!nativeAction && (motion&(1u<<hand))!=0)GtavxrMeleeSwingHaptic1((uint)hand,1);
+            uint active=(events&3)&(events>>2);
             if(!nativeAction && (active&1)!=0){
                 Play(-1,ClothSwing,p.Handle);
                 Exhale(p);
@@ -1215,6 +1645,115 @@ internal static class PhysicalMeleeAudio
                 ImpactLog(hand,target,false,"contact");
             }
         }
+    }
+}
+
+internal sealed class StunRodContact
+{
+    static readonly float[] stations={.55f,.75f,.95f};
+    readonly Vector3[] previous=new Vector3[3];
+    readonly ShapeTestHandle[] probes=new ShapeTestHandle[3];
+    int weapon, lastSample, earliestStroke, consumedStroke, pendingMask, probeTime, probeStroke;
+    Vector3 near,far;
+    bool fitted;
+    internal int Damage {get;private set;}
+
+    internal void Reset(){
+        weapon=lastSample=earliestStroke=consumedStroke=pendingMask=0;
+        fitted=false;
+    }
+    // The weapon model may use any primary axis. Its held hand identifies
+    // which end is the handle, and the strikes sample only the distal half.
+    internal static bool FindEnds(Vector3 low,Vector3 high,Vector3 grip,out Vector3 near,out Vector3 far){
+        Vector3 span=high-low;
+        near=far=(low+high)*.5f;
+        if(span.X>=span.Y && span.X>=span.Z){near.X=low.X;far.X=high.X;}
+        else if(span.Y>=span.Z){near.Y=low.Y;far.Y=high.Y;}
+        else{near.Z=low.Z;far.Z=high.Z;}
+        float length=(far-near).LengthSquared();
+        if(!(length>.22f*.22f && length<.95f*.95f))return false;
+        if((near-grip).LengthSquared()>(far-grip).LengthSquared()){
+            Vector3 swap=near;near=far;far=swap;
+        }
+        return (near-grip).LengthSquared()<.25f*.25f;
+    }
+    internal static bool SweepAllowed(Vector3 oldPoint,Vector3 point,uint age){
+        float distance=(point-oldPoint).LengthSquared();
+        return age<=85 && distance>=.012f*.012f && distance<=.40f*.40f;
+    }
+    internal static bool ActiveStroke(int stroke,int consumed,int now){
+        return stroke!=0 && stroke!=consumed && unchecked((uint)(now-stroke))<=350;
+    }
+    bool Fit(Ped player,int hand,int handle){
+        uint model=Function.Call<uint>(Hash.GET_ENTITY_MODEL,handle);
+        if(model!=Function.Call<uint>(Hash.GET_WEAPONTYPE_MODEL,PhysicalMeleeAudio.StunRod) &&
+           model!=Function.Call<uint>(Hash.GET_HASH_KEY,"w_me_rod_m41_hi"))return false;
+        Vector3 low,high;
+        using(var min=new OutputArgument())
+        using(var max=new OutputArgument()){
+            Function.Call(Hash.GET_MODEL_DIMENSIONS,model,min,max);
+            low=min.GetResult<Vector3>();high=max.GetResult<Vector3>();
+        }
+        int marker=Function.Call<int>(Hash.GET_ENTITY_BONE_INDEX_BY_NAME,handle,"Gun_GripR");
+        Vector3 grip=marker>=0 ? Function.Call<Vector3>(Hash.GET_WORLD_POSITION_OF_ENTITY_BONE,handle,marker)
+                               : Function.Call<Vector3>(Hash.GET_PED_BONE_COORDS,player,hand==0?0x49D9:0xDEAD,0f,0f,0f);
+        Vector3 local=Function.Call<Vector3>(Hash.GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS,handle,grip.X,grip.Y,grip.Z);
+        if(!FindEnds(low,high,local,out near,out far))return false;
+        float stock=Function.Call<float>(Hash.GET_WEAPON_DAMAGE,PhysicalMeleeAudio.StunRod,0);
+        // GTA's original model has zero base health damage and an electric
+        // effect. The scripted contact adds a light hit when no damage is set.
+        Damage=stock>0 && stock<=100 ? Math.Max(1,(int)Math.Round(stock)) : 5;
+        return true;
+    }
+    internal bool Update(Ped player,int hand,int now,int stroke,out ShapeTestResult hit){
+        hit=default(ShapeTestResult);
+        int handle=Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,player,false);
+        if(handle!=weapon){
+            int previousHit=consumedStroke;
+            Reset();
+            consumedStroke=previousHit;
+            weapon=handle;earliestStroke=now;
+        }
+        if(handle==0)return false;
+        if(!fitted){
+            // The selected hash can change before the replacement mesh is attached.
+            if(unchecked((uint)(now-earliestStroke))<55)return false;
+            fitted=Fit(player,hand,handle);
+            if(!fitted){earliestStroke=now;return false;}
+        }
+        bool active=ActiveStroke(stroke,consumedStroke,now);
+        if(pendingMask!=0){
+            bool current=active && probeStroke==stroke && unchecked((uint)(now-probeTime))<=125;
+            for(int i=0;i<probes.Length;i++)if((pendingMask&(1<<i))!=0){
+                ShapeTestResult candidate;
+                int status=(int)probes[i].GetResult(out candidate);
+                if(status!=1 || !current)pendingMask&=~(1<<i);
+                if(!current || status!=2 || !candidate.DidHit)continue;
+                Entity collider;
+                if(candidate.TryGetHitEntity(out collider) && collider!=null &&
+                   (collider.Handle==handle || collider.Handle==player.Handle))continue;
+                hit=candidate;
+                pendingMask=0;
+                consumedStroke=stroke;
+                lastSample=0;
+                return true;
+            }
+        }
+        Vector3 a=Function.Call<Vector3>(Hash.GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS,weapon,near.X,near.Y,near.Z);
+        Vector3 b=Function.Call<Vector3>(Hash.GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS,weapon,far.X,far.Y,far.Z);
+        bool cast=active && lastSample!=0 && pendingMask==0;
+        for(int i=0;i<stations.Length;i++){
+            Vector3 point=a+(b-a)*stations[i];
+            if(cast && SweepAllowed(previous[i],point,unchecked((uint)(now-lastSample)))){
+                probes[i]=ShapeTest.StartTestCapsule(previous[i],point,.055f,
+                    (IntersectFlags)(1|2|4|8|16),player,(ShapeTestOptions)4);
+                if(!probes[i].IsRequestFailed)pendingMask|=1<<i;
+            }
+            previous[i]=point;
+        }
+        if(cast && pendingMask!=0){probeTime=now;probeStroke=stroke;}
+        lastSample=now;
+        return false;
     }
 }
 
@@ -1584,6 +2123,9 @@ internal sealed class BikeBodyPose
                 return "veh@bike@scooter@front@base";
             case 0x41FB7968u /* LAYOUT_BIKE_POLICE */:
                 return "veh@bike@police@front@base";
+            case 0xA9178944u /* LAYOUT_BIKE_QUAD */:
+            case 0x286D4BA9u /* LAYOUT_BIKE_QUAD_AQUA */:
+                return "veh@bike@quad@front@base";
             default:return null;
         }
     }
@@ -2007,12 +2549,88 @@ internal sealed class FixedViewRider
     static extern long FootHandsBegin105(IntPtr player,[In] int[] indices);
     [DllImport(AdapterName,CallingConvention=CallingConvention.Cdecl)]
     static extern int FootHandsSqueeze105(long token,float left,float right);
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern int GtavxrReadFootWristTargets1([Out] float[] world);
+    [DllImport(AdapterName,CallingConvention=CallingConvention.Cdecl)]
+    static extern int FootTrackedWrists105(long token,uint mask,[In] Matrix[] wrists);
+    readonly float[] footWristWorld=new float[32];
+    readonly Matrix[] footWristLocal=new Matrix[2];
+    readonly Matrix[] wristFromController=new Matrix[2];
+    int wristModel,wristReferenceMask,lastWristReference;
+    static Matrix RotationOnly(Matrix matrix){
+        Matrix rotation=AffineFrame(matrix);
+        rotation.M41=rotation.M42=rotation.M43=0;
+        return rotation;
+    }
+    int ReadTrackedWrists(Ped p){
+        if(wristModel!=p.Model.Hash){wristModel=p.Model.Hash;wristReferenceMask=0;lastWristReference=0;}
+        int mask=GtavxrReadFootWristTargets1(footWristWorld);
+        if(mask!=0){
+            Matrix inverse=Matrix.Invert(AffineFrame(p.Matrix));
+            for(int hand=0;hand<2;hand++)if((mask&(1<<hand))!=0){
+                int i=16*hand;
+                var world=new Matrix{
+                    M11=footWristWorld[i],M12=footWristWorld[i+1],M13=footWristWorld[i+2],
+                    M21=footWristWorld[i+4],M22=footWristWorld[i+5],M23=footWristWorld[i+6],
+                    M31=footWristWorld[i+8],M32=footWristWorld[i+9],M33=footWristWorld[i+10],
+                    M41=footWristWorld[i+12],M42=footWristWorld[i+13],M43=footWristWorld[i+14],M44=1
+                };
+                footWristLocal[hand]=world*inverse;
+            }
+        }
+        return mask;
+    }
+    internal void RememberTrackedWrists(Ped p){
+        int now=Environment.TickCount;
+        if(wristReferenceMask==3 && wristModel==p.Model.Hash)return;
+        if(unchecked((uint)(now-lastWristReference))<45)return;
+        lastWristReference=now;
+        int mask=ReadTrackedWrists(p);
+        var bones=((Entity)p).Bones;
+        for(int h=0;h<2;h++){
+            int bit=1<<h;
+            if((mask&bit)==0 || (wristReferenceMask&bit)!=0)continue;
+            int index=Function.Call<int>(Hash.GET_PED_BONE_INDEX,p,h==0?0x49D9:0xDEAD);
+            if(index<=0 || index>=bones.Count)continue;
+            Matrix wrist=AffineFrame(bones[index].RelativeMatrix);
+            Matrix target=footWristLocal[h];
+            // A normal tracked draw must follow the physical controller before
+            // its wrist basis is suitable for use with a broken weapon clip.
+            if(!((Position(wrist)-Position(target)).LengthSquared()<.0289f &&
+                  wrist.Determinant()>.8f && wrist.Determinant()<1.2f &&
+                  target.Determinant()>.9f && target.Determinant()<1.1f))continue;
+            wristFromController[h]=RotationOnly(wrist)*Matrix.Invert(RotationOnly(target));
+            wristReferenceMask|=bit;
+        }
+    }
+    internal void TrackStunRod(Ped p){
+        int mask=ReadTrackedWrists(p);
+        if(!BindFoot(p))return;
+        int oriented=mask&wristReferenceMask;
+        for(int h=0;h<2;h++)if((oriented&(1<<h))!=0){
+            var target=footWristLocal[h];
+            var corrected=wristFromController[h]*RotationOnly(target);
+            corrected.M41=target.M41;corrected.M42=target.M42;corrected.M43=target.M43;
+            footWristLocal[h]=corrected;
+        }
+        if(FootTrackedWrists105(handToken,(uint)(mask|(oriented<<4)),footWristLocal)==0)EndFoot();
+    }
     int footPlayer,footModel;
     [DllImport(AdapterName,CallingConvention=CallingConvention.Cdecl)]
     static extern int FootHandsSurfaces105(long token,uint mask,[In] float[] planes);
-    internal void FootSqueeze(Ped p,float left,float right,uint mask,float[] planes){
-        if(mask==0 && left<.02f && right<.02f){EndFoot();return;}
+    [DllImport(AdapterName,CallingConvention=CallingConvention.Cdecl)]
+    static extern void FootPosePolish105(long token,uint tracked,int idle);
+    [DllImport(AdapterName,CallingConvention=CallingConvention.Cdecl)]
+    static extern void FootPoseLegs105(long token,[In] int[] indices);
+    static readonly int[] legTags={0xE39F,0xF9BB,0x3779,0xCA72,0x9000,0xCC4D};
+    bool footPolish=true;
+    internal void FootSqueeze(Ped p,float left,float right,uint mask,float[] planes,uint tracked,bool idle){
+        if(!footPolish && mask==0 && left<.02f && right<.02f){EndFoot();return;}
         if(BindFoot(p)){
+            if(footPolish){
+                try{FootPosePolish105(handToken,tracked,idle ? 1 : 0);}
+                catch(EntryPointNotFoundException){footPolish=false;}
+            }
             FootHandsSurfaces105(handToken,mask,planes);
             if(FootHandsSqueeze105(handToken,left,right)==0)handToken=0;
         }
@@ -2021,10 +2639,23 @@ internal sealed class FixedViewRider
     static extern int FootCompactWeapon105(long token,int side,int pistol,[In] float[] vectors);
     [DllImport(AdapterName,CallingConvention=CallingConvention.Cdecl)]
     static extern float FootCompactDrawError105(long token);
+    [DllImport(AdapterName,CallingConvention=CallingConvention.Cdecl)]
+    static extern int FootCompactDrawState105(long token);
+    [DllImport(AdapterName,CallingConvention=CallingConvention.Cdecl)]
+    static extern int FootCompactDrawLinks105(long token);
+    [DllImport(AdapterName,CallingConvention=CallingConvention.Cdecl)]
+    static extern int FootCompactDrawPalettes105(long token);
+    enum SupportDraw { Awaiting, Skeleton, Knuckles, Reach, Palette, Applied }
+    internal string SupportDrawStatus(){
+        if(handToken<=0)return "Unbound";
+        return ((SupportDraw)FootCompactDrawState105(handToken)).ToString();
+    }
     internal float SupportError(){return handToken>0?FootCompactDrawError105(handToken):-1f;}
-    internal bool FitWeapon(Ped p,int side,bool pistol,float[] vectors){
+    internal int SupportDrawLinks(){return handToken>0?FootCompactDrawLinks105(handToken):-1;}
+    internal int SupportDrawPalettes(){return handToken>0?FootCompactDrawPalettes105(handToken):0;}
+    internal bool FitWeapon(Ped p,int side,bool pistol,float[] vectors,bool fittedReceiver){
         if(!BindFoot(p))return false;
-        if(FootCompactWeapon105(handToken,side,pistol?1:0,vectors)!=0)return true;
+        if(FootCompactWeapon105(handToken,side,pistol?1:fittedReceiver?2:0,vectors)!=0)return true;
         EndFoot();return false;
     }
     bool BindFoot(Ped p){
@@ -2044,7 +2675,16 @@ internal sealed class FixedViewRider
             }
             if(Array.Exists(ids,v=>v<=0))return false;
             IntPtr module=LoadAdapter();
-            try{if(module!=IntPtr.Zero)handToken=FootHandsBegin105(p.MemoryAddress,ids);}
+            try{
+                if(module!=IntPtr.Zero){
+                    handToken=FootHandsBegin105(p.MemoryAddress,ids);
+                    if(handToken>0 && footPolish){
+                        var legs=Array.ConvertAll(legTags,id=>Function.Call<int>(Hash.GET_PED_BONE_INDEX,p,id));
+                        try{FootPoseLegs105(handToken,legs);}
+                        catch(EntryPointNotFoundException){footPolish=false;}
+                    }
+                }
+            }
             finally{if(module!=IntPtr.Zero)FreeLibrary(module);}
         }
         return handToken>0;
@@ -2063,6 +2703,11 @@ internal sealed class FixedViewRider
     static extern void BikeHandsBindSpine105(long token,int spine,int neck,float parkedPitch);
     [DllImport("GtavxrBikePose105.dll",CallingConvention=CallingConvention.Cdecl)]
     static extern float BikeHandsParkedPitch105(long token);
+    [DllImport(AdapterName,CallingConvention=CallingConvention.Cdecl)]
+    static extern uint BikeHandsArmSample105(long token,[Out] float[] sample);
+    readonly float[] ridingArmSample=new float[4];
+    bool armSampleExport=true;
+    int nextArmSample,loggedArmMask;
     float lastParkedPitch=float.NaN;
     [DllImport("GtavxrBikePose105.dll",CallingConvention=CallingConvention.Cdecl)]
     static extern void BikeHandsLean105(long token,int mode,float fx,float fy,float fz,float ux,float uy,float uz);
@@ -2105,7 +2750,7 @@ internal sealed class FixedViewRider
             if(sameMount)lastParkedPitch=BikeHandsParkedPitch105(handToken);
             BikeHandsEnd105(handToken);
         }
-        handToken=0;reportedHandMask=-1;
+        handToken=0;reportedHandMask=-1;loggedArmMask=0;nextArmSample=Environment.TickCount;
     }
     [DllImport("GtavxrBikePose105.dll",CallingConvention=CallingConvention.Cdecl)]
     static extern float CarWheelTravel105(IntPtr ped,IntPtr car);
@@ -2231,6 +2876,19 @@ internal sealed class FixedViewRider
         if(reportedHandMask!=mask && miss>=0){
             reportedHandMask=mask;
             if(mask!=0)log(String.Format(CultureInfo.InvariantCulture,"Finger contact mask={0} maximum residual={1:F3} m",mask,miss));
+        }
+        int armNow=Environment.TickCount;
+        if(mask==0)loggedArmMask=0;
+        if(armSampleExport && mask!=0 && mask!=loggedArmMask && unchecked(armNow-nextArmSample)>=0){
+            nextArmSample=unchecked(armNow+250);
+            try{
+                if(BikeHandsArmSample105(handToken,ridingArmSample)==(uint)mask){
+                    loggedArmMask=mask;
+                    log(String.Format(CultureInfo.InvariantCulture,
+                        "Held arm geometry mask={0} elbow_bend_deg_L_R={1:F1},{3:F1} elbow_flare_m_L_R={2:F3},{4:F3}",
+                        mask,ridingArmSample[0],ridingArmSample[1],ridingArmSample[2],ridingArmSample[3]));
+                }
+            }catch(EntryPointNotFoundException){armSampleExport=false;}
         }
         return miss;
     }
@@ -2935,11 +3593,20 @@ public sealed class GtavxrPedTouch : Script {
         public int entity,part;
         public float Gap(Vector3 p){return Vector3.Dot(p-point,normal);}
     }
+    // A local patch of an observed wall or tabletop. Positive gap is free space.
+    internal static bool FlatPad(Vector3 point,Vector3 hit,Vector3 normal,out float penetration){
+        Vector3 d=point-hit;
+        float gap=Vector3.Dot(d,normal);
+        penetration=.006f-gap;
+        return (normal.Z>.92f || Math.Abs(normal.Z)<.18f) && gap<.085f && gap>-.40f &&
+            (d-normal*gap).LengthSquared()<.085f*.085f;
+    }
     sealed class Trace {
         public ShapeTestHandle query;
         public Vector3 start,dir,hitDirection;
         public float length;
         public bool pending,hit;
+        public bool flatOnly,frontSeen;
         public int when;
         public Surface surface;
         public Vector3 entityOrigin;
@@ -2948,6 +3615,8 @@ public sealed class GtavxrPedTouch : Script {
                 ShapeTestResult result;
                 var status=query.GetResult(out result);
                 pending=(int)status==1;
+                // Near() expires the previous face after 100 ms. A single missed async
+                // result should not drop the contact or require a fresh approach from outside.
                 if((int)status==2 && result.DidHit){
                     Vector3 relative=result.HitPosition-start;
                     float t=Vector3.Dot(relative,dir);
@@ -2961,6 +3630,9 @@ public sealed class GtavxrPedTouch : Script {
                        Vector3.Dot(dir,normal)<-.08f &&
                        (npc || entity==null || (entity.EntityType==EntityType.Prop && (entity.IsPositionFrozen || (entity.IsStatic && !Function.Call<bool>(Hash.IS_ENTITY_A_MISSION_ENTITY,entity)))))){
                         normal.Normalize();
+                        if(flatOnly && (surface.entity!=(entity==null?0:entity.Handle) ||
+                            Vector3.Dot(surface.normal,normal)<.97f || Math.Abs(Vector3.Dot(result.HitPosition-surface.point,normal))>.025f))
+                            frontSeen=false;
                         surface=new Surface{point=result.HitPosition,normal=normal,entity=entity==null?0:entity.Handle,part=-1};
                         entityOrigin=npc?target.Position:Vector3.Zero;
                         hit=true;when=now;hitDirection=dir;
@@ -2971,6 +3643,13 @@ public sealed class GtavxrPedTouch : Script {
             dir=approach;start=point-dir*.52f;length=.66f;
             query=ShapeTest.StartTestLOSProbe(start,start+dir*length,(IntersectFlags)(1|8|16),player,(ShapeTestOptions)7);
             pending=!query.IsRequestFailed;
+        }
+        public bool FlatNear(Vector3 raw,Vector3 previous,bool havePrevious,int now,out Surface s){
+            bool near=Near(raw,null,now,out s);
+            if(!near)return false;
+            float gap=s.Gap(raw);
+            if(gap>=-.010f || (havePrevious && s.Gap(previous)>=0))frontSeen=true;
+            return frontSeen;
         }
         public bool Near(Vector3 point,Ped target,int now,out Surface s){
             s=surface;
@@ -2983,6 +3662,9 @@ public sealed class GtavxrPedTouch : Script {
     }
     sealed class Hand {
         public readonly Trace[] traces=new Trace[7];
+        public readonly Trace table=new Trace{flatOnly=true},wall=new Trace{flatOnly=true};
+        public bool haveLead;public Vector3 previousLead;
+        public int lastFlatLog;
         public readonly Surface[] surfaces=new Surface[7],entry=new Surface[2];
         public readonly Vector3[] origin=new Vector3[2];
         public int anchored;
@@ -2996,6 +3678,7 @@ public sealed class GtavxrPedTouch : Script {
         public Hand(){for(int i=0;i<traces.Length;i++)traces[i]=new Trace();}
         public void Clear(){
             holding=near=armed=down=contact=offsetValid=haveTravel=false;direction=Vector3.Zero;part=-1;valid=anchored=0;grace=0;reactSide=-1;
+            haveLead=table.frontSeen=table.hit=table.pending=wall.frontSeen=wall.hit=wall.pending=false;
             foreach(Trace t in traces){t.hit=false;t.pending=false;}
         }
     }
@@ -3005,10 +3688,45 @@ public sealed class GtavxrPedTouch : Script {
     readonly float[] sample=new float[14],delta=new float[6],squeeze=new float[2],planes=new float[40],offsets=new float[30];
     [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
     static extern int GtavxrWeaponSupportHand1();
-    readonly float[] supportVectors=new float[9];
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern int GtavxrCompactWrap1(uint kind,IntPtr gun,int side,float x,float y,float z);
+    bool nativeWrapAvailable=true;
+    uint classifiedWeapon;
+    SupportGrip classifiedGrip;
+    int lastWrapSample;
+    readonly float[] supportVectors=new float[12];
     int supportGun;uint supportModel,supportWeapon;bool supportModelMatches;
     bool supportActive;int lastSupportLog,supportLogCount;
-    void UpdateSupport(Ped p,uint weapon){
+    uint lastDrawWeapon;
+    string lastDrawStatus;
+    internal enum SupportGrip { None, Pistol, ForeEnd }
+    internal static SupportGrip CompactGrip(uint weapon){
+        switch(weapon){
+            case 0x99AEEB3Bu: // Pistol .50
+            case 0x1B06D571u: case 0x5EF9FEC4u: case 0x22D8FE39u: // Pistol, Combat Pistol, AP Pistol
+            case 0xBFE256D4u: case 0xBFD21232u: case 0x88374054u: // Pistol Mk II and both SNS Pistols
+            case 0xDB1AA450u: // Machine Pistol has no clearance for a separate fore-end grip.
+                return SupportGrip.Pistol;
+            case 0x13532244u: case 0xBD248B55u: case 0x14E5AFD5u: // Micro, Mini and Tactical SMG
+                return SupportGrip.ForeEnd;
+            default: return SupportGrip.None;
+        }
+    }
+    // Mesh sections in the weapon's model space. For an SMG the anchor is
+    // the underside of the receiver; for a pistol it is the grip centre.
+    internal static bool FitsReceiver(uint weapon){return weapon==0xBD248B55u || weapon==0x14E5AFD5u;}
+    internal static bool SupportSection(uint weapon,out Vector3 centre,out Vector3 shape){
+        switch(weapon){
+            case 0x1B06D571u: centre=new Vector3(-.077f,0,-.045f);shape=new Vector3(.0155f,.030f,0);return true;
+            case 0xBFE256D4u: centre=new Vector3(-.076f,0,-.045f);shape=new Vector3(.0145f,.028f,0);return true;
+            case 0xDB1AA450u: centre=new Vector3(-.083f,0,-.050f);shape=new Vector3(.015f,.027f,0);return true;
+            case 0x13532244u: centre=new Vector3(.102f,0,-.018f);shape=new Vector3(.0255f,0,.074f);return true;
+            case 0xBD248B55u: centre=new Vector3(.070f,.001f,.015f);shape=new Vector3(.0185f,0,.062f);return true;
+            case 0x14E5AFD5u: centre=new Vector3(.108f,0,-.013f);shape=new Vector3(.020f,0,.074f);return true;
+            default: centre=Vector3.Zero;shape=new Vector3(.016f,.030f,0);return false;
+        }
+    }
+    void UpdateSupport(Ped p,uint weapon,SupportGrip grip){
         int side=GtavxrWeaponSupportHand1();
         if(side<0){if(supportActive)fingers.EndFoot();supportActive=false;return;}
         int gun=Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,p,false);
@@ -3016,44 +3734,108 @@ public sealed class GtavxrPedTouch : Script {
             supportGun=gun;supportWeapon=weapon;
             supportModel=gun==0?0:Function.Call<uint>(Hash.GET_ENTITY_MODEL,gun);
             supportModelMatches=gun!=0 && (supportModel==Function.Call<uint>(Hash.GET_WEAPONTYPE_MODEL,weapon) ||
-                supportModel==Function.Call<uint>(Hash.GET_HASH_KEY,weapon==0x1B06D571u?"w_pi_pistol_hi":"w_pi_pistolsmg_m31_hi"));
+                (weapon==0x1B06D571u && supportModel==Function.Call<uint>(Hash.GET_HASH_KEY,"w_pi_pistol_hi")) ||
+                (weapon==0x14E5AFD5u && supportModel==Function.Call<uint>(Hash.GET_HASH_KEY,"w_pi_pistolsmg_m31_hi")));
         }
         if(gun==0 || !supportModelMatches){fingers.EndFoot();supportActive=false;SupportLog(weapon,side);return;}
-        Matrix frame=p.Matrix;
-        Vector3 primary=frame.InverseTransformPoint(Bone(p,side==0?0xdead:0x49d9));
+        if(side==0 && nativeWrapAvailable){
+            var entity=Entity.FromHandle(gun);
+            if(entity!=null){
+                Vector3 goal,section;
+                if(grip==SupportGrip.Pistol){
+                    var middle=Bone(p,(int)GTA.Bone.SkelRightFinger21);
+                    var localMiddle=Function.Call<Vector3>(Hash.GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS,
+                        gun,middle.X,middle.Y,middle.Z);
+                    goal=localMiddle+new Vector3(-.072f,.043f,-.008f);
+                }else if(SupportSection(weapon,out goal,out section)){
+                    goal+=new Vector3(-.020f,section.X,-.014f);
+                }else{return;}
+                try{
+                    if(GtavxrCompactWrap1((uint)grip,entity.MemoryAddress,side,goal.X,goal.Y,goal.Z)!=0){
+                        if(!String.IsNullOrEmpty(sessionDir) && unchecked((uint)(Environment.TickCount-lastWrapSample))>=1000){
+                            lastWrapSample=Environment.TickCount;
+                            var palm=(Bone(p,0x49d9)+Bone(p,(int)GTA.Bone.SkelLeftFinger20))*.5f;
+                            var observed=Function.Call<Vector3>(Hash.GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS,gun,palm.X,palm.Y,palm.Z);
+                            try{File.AppendAllText(Path.Combine(sessionDir,"weapon-support.log"),
+                                String.Format(CultureInfo.InvariantCulture,"{0} weapon={2:X8} native_grip={3} observed_palm_error_cm={1:F2}\n",
+                                    lastWrapSample,(observed-goal).Length()*100f,weapon,grip));}
+                            catch(IOException){}catch(UnauthorizedAccessException){}
+                        }
+                        if(!FitsReceiver(weapon)){
+                            if(supportActive)fingers.EndFoot();
+                            supportActive=false;
+                            return;
+                        }
+                        // Fit the individual digits against the measured receiver after the hold is acquired.
+                    }
+                }catch(EntryPointNotFoundException){nativeWrapAvailable=false;}
+            }
+        }
+        Matrix frame=FixedViewRider.AffineFrame(p.Matrix);
         Vector3 zero=frame.InverseTransformPoint(Function.Call<Vector3>(Hash.GET_ENTITY_COORDS,gun,false));
         Vector3 forward=frame.InverseTransformPoint(Function.Call<Vector3>(Hash.GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS,gun,1f,0f,0f))-zero;
         Vector3 vertical=frame.InverseTransformPoint(Function.Call<Vector3>(Hash.GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS,gun,0f,0f,1f))-zero;
-        Vector3 outside=Vector3.Cross(vertical,forward)*(side==0?1f:-1f);
-        bool pistol=weapon==0x1B06D571u;
-        // Local mesh sections (metres). The pistol grip is centred near X=-.065.
-        // At X=.110 the Tactical SMG fore-end bottom is Z=-.013 and its sides are at Y=+/-.019.
-        Vector3 centre=zero+forward*(pistol?-.065f:.110f)+vertical*(pistol?-.047f:.016f);
+        Vector3 lateral=Vector3.Cross(vertical,forward);
+        Vector3 outside=lateral*(side==0?1f:-1f);
+        bool pistol=grip==SupportGrip.Pistol;
+        Vector3 local,shape;
+        if(!SupportSection(weapon,out local,out shape)){
+            local=new Vector3(-.075f,0,-.045f);
+            int gripBone=Function.Call<int>(Hash.GET_ENTITY_BONE_INDEX_BY_NAME,gun,"Gun_GripR");
+            if(gripBone>=0){
+                var world=Function.Call<Vector3>(Hash.GET_WORLD_POSITION_OF_ENTITY_BONE,gun,gripBone);
+                var marker=frame.InverseTransformPoint(world)-zero;
+                local.X=Vector3.Dot(marker,forward)+.040f;
+                local.Z=Vector3.Dot(marker,vertical);
+            }
+        }
+        Vector3 centre=zero+forward*local.X+lateral*local.Y+vertical*local.Z;
         Vector3 along=pistol?forward:-outside;
         Vector3 up=pistol?vertical:forward;
-        Vector3 delta=centre-primary;
+        int index=Function.Call<int>(Hash.GET_PED_BONE_INDEX,p,side==0?0xDEAD:0x49D9);
+        var bones=((Entity)p).Bones;
+        if(index<=0 || index>=bones.Count){fingers.EndFoot();supportActive=false;return;}
+        Matrix wrist=FixedViewRider.AffineFrame(bones[index].RelativeMatrix);
+        float determinant=wrist.Determinant();
+        if(!(determinant>.8f && determinant<1.2f)){fingers.EndFoot();supportActive=false;return;}
+        Matrix inverse=Matrix.Invert(wrist);
+        // Store the gun frame relative to the firing wrist. The draw hook
+        // reconstructs it from that wrist after the latest animation and aim.
+        Vector3 delta=inverse.TransformPoint(centre);
+        Vector3 axis=inverse.TransformPoint(centre+along)-delta;
+        Vector3 normal=inverse.TransformPoint(centre+up)-delta;
+        axis.Normalize();normal-=axis*Vector3.Dot(axis,normal);normal.Normalize();
         supportVectors[0]=delta.X;supportVectors[1]=delta.Y;supportVectors[2]=delta.Z;
-        supportVectors[3]=along.X;supportVectors[4]=along.Y;supportVectors[5]=along.Z;
-        supportVectors[6]=up.X;supportVectors[7]=up.Y;supportVectors[8]=up.Z;
-        supportActive=fingers.FitWeapon(p,side,pistol,supportVectors);
+        supportVectors[3]=axis.X;supportVectors[4]=axis.Y;supportVectors[5]=axis.Z;
+        supportVectors[6]=normal.X;supportVectors[7]=normal.Y;supportVectors[8]=normal.Z;
+        supportVectors[9]=shape.X;supportVectors[10]=shape.Y;supportVectors[11]=shape.Z;
+        supportActive=fingers.FitWeapon(p,side,pistol,supportVectors,FitsReceiver(weapon));
         SupportLog(weapon,side);
     }
     void SupportLog(uint weapon,int side){
         int now=Environment.TickCount;
-        if(supportLogCount>=120 || String.IsNullOrEmpty(sessionDir) || unchecked((uint)(now-lastSupportLog))<1500)return;
+        if(supportLogCount>=120 || String.IsNullOrEmpty(sessionDir))return;
+        string draw=fingers.SupportDrawStatus();
+        int interval=weapon==lastDrawWeapon && draw==lastDrawStatus ? 1500 : 250;
+        if(unchecked((uint)(now-lastSupportLog))<(uint)interval)return;
+        lastDrawWeapon=weapon;lastDrawStatus=draw;
         lastSupportLog=now;supportLogCount++;
+        int mesh=fingers.SupportDrawLinks();
         try{File.AppendAllText(Path.Combine(sessionDir,"weapon-support.log"),String.Format(CultureInfo.InvariantCulture,
-            "{0} weapon={1:X8} side={2} model={3:X8} submitted={4} drawnPalmErrorM={5:F4}\n",now,weapon,side,supportModel,supportActive,fingers.SupportError()));}
+            "{0} weapon={1:X8} side={2} model={3:X8} submitted={4} draw={5} drawnPalmErrorM={6:F4} sectionLinks={7} crossing={8} palette_mask={9}\n",
+            now,weapon,side,supportModel,supportActive,draw,fingers.SupportError(),mesh<0?-1:mesh&255,mesh<0?-1:mesh>>8,
+            fingers.SupportDrawPalettes()));}
         catch(IOException){}catch(UnauthorizedAccessException){}
     }
     Ped target;int playerHandle,scanTick,nextLook,staleSince;bool stale,sent,linked=true;
+    bool stunRodTracking,stunRodAvailable=true;
     public GtavxrPedTouch(){Tick+=Update;Aborted+=(s,e)=>Reset();}
     void Reset(){
         foreach(Hand h in hands)h.Clear();
         foreach(var travel in strokes)travel.Clear();
         damageWatch=priorWatch=emptyWatch;
         if(sent && linked)GtavxrSetPedHands1(0,delta);
-        sent=false;supportActive=false;fingers.EndFoot();
+        sent=false;supportActive=stunRodTracking=false;fingers.EndFoot();
     }
     static bool Eligible(Ped p){return p!=null && p.Exists() && p.IsAlive && p.IsHuman && p.IsOnFoot && !p.IsRagdoll && !p.IsGettingUp;}
     static Vector3 Bone(Ped p,int id){return Function.Call<Vector3>(Hash.GET_PED_BONE_COORDS,p.Handle,id,0f,0f,0f);}
@@ -3172,10 +3954,30 @@ public sealed class GtavxrPedTouch : Script {
         }
         if(p.Handle!=playerHandle){Reset();target=null;playerHandle=p.Handle;}
         uint weapon=Function.Call<uint>(Hash.GET_SELECTED_PED_WEAPON,p);
+        if(weapon==PhysicalMeleeAudio.StunRod && stunRodAvailable){
+            if(!stunRodTracking){Reset();target=null;stunRodTracking=true;}
+            try{fingers.TrackStunRod(p);}
+            catch(EntryPointNotFoundException){Reset();stunRodAvailable=false;}
+            catch(DllNotFoundException){Reset();stunRodAvailable=false;}
+            return;
+        }
+        if(stunRodTracking)Reset();
+        if(stunRodAvailable && (weapon==0xA2719263u || weapon==0x678B81B1u || weapon==0x958A4A8Fu)){
+            try{fingers.RememberTrackedWrists(p);}
+            catch(EntryPointNotFoundException){stunRodAvailable=false;}
+            catch(DllNotFoundException){stunRodAvailable=false;}
+        }
         if(weapon!=0xA2719263u){
-            if(weapon==0x1B06D571u || weapon==0x14E5AFD5u){
+            if(classifiedWeapon!=weapon){
+                classifiedWeapon=weapon;
+                classifiedGrip=CompactGrip(weapon);
+                if(classifiedGrip==SupportGrip.None && Function.Call<uint>(Hash.GET_WEAPONTYPE_GROUP,weapon)==0x18D5FA97u)
+                    classifiedGrip=SupportGrip.Pistol;
+            }
+            var grip=classifiedGrip;
+            if(grip!=SupportGrip.None){
                 if(sent || target!=null){Reset();target=null;}
-                UpdateSupport(p,weapon);
+                UpdateSupport(p,weapon,grip);
             }else{Reset();target=null;}
             return;
         }
@@ -3190,7 +3992,7 @@ public sealed class GtavxrPedTouch : Script {
         if(active==0 || tracked==0){MatchDamage(p,now);Reset();return;}
         ObserveBump(p,now);
         if(target!=null)for(int j=0;j<joints.Length;j++)bones[j]=Bone(target,joints[j]);
-        Matrix frame=p.Matrix;
+        Matrix frame=FixedViewRider.AffineFrame(p.Matrix);
         Vector3 chest=Bone(p,0x60f2);
         bool haveSkin=fingers.HandsActive && FootHandsProbeOffsets105(offsets)!=0;
         uint mask=0;int corrected=0;
@@ -3201,7 +4003,10 @@ public sealed class GtavxrPedTouch : Script {
             if(shift.LengthSquared()>.000001f)corrected|=1<<i;
         }
         MatchDamage(p,now);
-        fingers.FootSqueeze(p,(tracked&active&1)!=0?squeeze[0]:0,(tracked&active&2)!=0?squeeze[1]:0,mask,planes);
+        bool idle=Function.Call<bool>(Hash.IS_PED_STILL,p) && !Function.Call<bool>(Hash.GET_PED_STEALTH_MOVEMENT,p) &&
+            !Function.Call<bool>(Hash.IS_PED_IN_COVER,p,false);
+        fingers.FootSqueeze(p,(tracked&active&1)!=0?squeeze[0]:0,(tracked&active&2)!=0?squeeze[1]:0,
+            mask,planes,(uint)(tracked&active),idle);
         if(corrected!=0 || sent)GtavxrSetPedHands1(corrected,delta);
         sent=corrected!=0;
     }
@@ -3230,7 +4035,7 @@ public sealed class GtavxrPedTouch : Script {
             Vector3 to=target.Position-p.Position;to.Z=0;
             if(to.LengthSquared()>.025f && (wrist-target.Position).LengthSquared()<1.3f)approach=to.Normalized;
         }
-        Vector3 knuckle=Bone(p,side==0?0x67f2:0xe5f2)-drawn;
+        Vector3 knuckle=Bone(p,side==0?(int)GTA.Bone.SkelLeftFinger20:(int)GTA.Bone.SkelRightFinger20)-drawn;
         h.pad[0]=wrist+knuckle*.5f;h.pad[1]=wrist+knuckle;
         strokes[side].Sample(h.pad[1],p.Position,now,Game.GameTime);
         bool down=sample[12+side]>(h.down?.30f:.65f);
@@ -3239,6 +4044,27 @@ public sealed class GtavxrPedTouch : Script {
         h.down=down;
         bool scan=unchecked((uint)(now-h.scan))>=40;
         if(scan)h.scan=now;
+        // Probe from above and from the player's side independently. Either face
+        // can be touched fingers-first while the palm is still in free space.
+        Vector3 lead;
+        if(haveSkin)lead=wrist+frame.TransformVector(Read(offsets,(side*5+2)*3));
+        else{
+            var end=Bone(p,distal[side,2]);
+            lead=wrist+(end-drawn)+(end-Bone(p,middle[side,2]))*.65f;
+        }
+        Vector3 horizontal=lead-chest;horizontal.Z=0;
+        Surface top=new Surface(),wall=new Surface();
+        bool topNear=false,wallNear=false;
+        if(!h.holding){
+            h.table.Update(p,null,lead,new Vector3(0,0,-1),scan,now);
+            topNear=h.table.FlatNear(lead,h.previousLead,h.haveLead,now,out top) && top.normal.Z>.92f && top.Gap(chest)>.0f;
+            if(horizontal.LengthSquared()>.0025f){
+                h.wall.Update(p,null,lead,horizontal.Normalized,scan,now);
+                wallNear=h.wall.FlatNear(lead,h.previousLead,h.haveLead,now,out wall) && Math.Abs(wall.normal.Z)<.18f && wall.Gap(chest)>.0f;
+            }
+        }
+        h.previousLead=lead;h.haveLead=!h.holding;
+        int flatDigits=0,flatPad=-1;Surface flatFace=new Surface();
         h.valid=0;
         bool wasNear=h.near;h.near=false;
         Vector3 shift=Vector3.Zero;float deepest=0;
@@ -3246,7 +4072,10 @@ public sealed class GtavxrPedTouch : Script {
         int gripPart=-1,touchPart=-1;float gripDistance=.055f,load=0;Vector3 touchPoint=Vector3.Zero;
         for(int k=0;k<7;k++){
             if(k>=2){
-                if(!wasNear && !h.near && target==null && !h.holding)continue;
+                // Rotate one fingertip probe through free space. Scan all five once
+                // any pad or the shared lead probe approaches a surface.
+                if(!wasNear && !h.near && !topNear && !wallNear && target==null && !h.holding &&
+                   k!=2+(int)((uint)h.scan/40%5))continue;
                 // Query the undeformed finger at the corrected wrist. Using the
                 // previous curl would release its own contact constraint.
                 if(haveSkin)h.pad[k]=wrist+frame.TransformVector(Read(offsets,(side*5+k-2)*3));
@@ -3254,9 +4083,15 @@ public sealed class GtavxrPedTouch : Script {
                 h.pad[k]+=shift;
             }
             Vector3 point=h.pad[k];Trace tr=h.traces[k];
-            tr.Update(p,target,point,approach,scan,now);
+            Vector3 testDirection=approach;
+            if(k>=2 && (topNear || wallNear))
+                testDirection=-(topNear && (!wallNear || top.Gap(point)<wall.Gap(point)) ? top.normal : wall.normal);
+            tr.Update(p,target,point,testDirection,scan,now);
             Surface s,body;bool native=tr.Near(point,target,now,out s);
             if(native && (target==null || target.Handle!=s.entity) && s.Gap(chest)<0f)native=false;
+            bool directFlat=native && (target==null || target.Handle!=s.entity) &&
+                (s.normal.Z>.92f || Math.Abs(s.normal.Z)<.18f) && s.Gap(chest)>.0f;
+            Surface tracedFace=s;
             bool anatomy=FrontSurface(point,approach,out body);
             if(!native && anatomy)s=body;
             if(k<2 && native && target!=null && s.entity==target.Handle &&
@@ -3279,6 +4114,13 @@ public sealed class GtavxrPedTouch : Script {
                     h.anchored|=bit;h.entry[k]=s;h.origin[k]=target==null?Vector3.Zero:target.Position;
                 }
             }
+            float topDepth=0,wallDepth=0;
+            bool atTop=topNear && FlatPad(point,top.point,top.normal,out topDepth);
+            bool atWall=wallNear && FlatPad(point,wall.point,wall.normal,out wallDepth);
+            if(atTop || atWall){
+                Surface flat=atTop && (!atWall || topDepth>=wallDepth) ? top : wall;
+                if(!valid || flat.Gap(point)<s.Gap(point)){s=flat;valid=true;}
+            }
             if(!valid && k>=2 && (h.valid&3)!=0){
                 // A verified palm face also covers adjacent fingertips on the
                 // same fixed surface when an individual fingertip query misses.
@@ -3294,8 +4136,14 @@ public sealed class GtavxrPedTouch : Script {
                 touchPart=(touchPoint-bones[0]).LengthSquared()<(touchPoint-bones[3]).LengthSquared()?0:1;
             }
             h.near|=gap<.085f;
-            if(k<2 && gap<(h.contact?.025f:.006f) && gap<closestGap){
-                contact=true;closestGap=gap;contactEntity=s.entity;
+            bool flatContact=!h.holding && (target==null || s.entity!=target.Handle) &&
+                ((directFlat && s.entity==tracedFace.entity && Vector3.Dot(s.normal,tracedFace.normal)>.97f) ||
+                 (atTop && s.entity==top.entity && Vector3.Dot(s.normal,top.normal)>.97f) ||
+                 (atWall && s.entity==wall.entity && Vector3.Dot(s.normal,wall.normal)>.97f));
+            if(flatContact && k>=2)flatDigits|=1<<(k-2);
+            float rawGap=k>=2 ? gap-Vector3.Dot(shift,s.normal) : gap;
+            if((k<2 || flatContact) && rawGap<(h.contact?.025f:.006f) && rawGap<closestGap){
+                contact=true;closestGap=rawGap;contactEntity=s.entity;
             }
             if(target!=null && s.entity==target.Handle && gap<.035f){
                 Surface arm;
@@ -3304,9 +4152,14 @@ public sealed class GtavxrPedTouch : Script {
                     if(distance<gripDistance){gripDistance=distance;gripPart=arm.part;}
                 }
             }
-            if(k<2){
-                float penetration=.006f-gap;
-                if(penetration>deepest){deepest=penetration;shift=s.normal*penetration;}
+            if(k<2 || flatContact){
+                // Give the finger joints the first 20 mm of fingertip travel.
+                // The palm and knuckle keep their full surface stop.
+                float penetration=.006f-rawGap-(flatContact && k>=2?.020f:0f);
+                if(penetration>deepest){
+                    deepest=penetration;shift=s.normal*penetration;
+                    flatPad=flatContact?k:-1;flatFace=s;
+                }
             }
         }
         if(contact)PhysicalMeleeAudio.Contact(side,p.Handle,contactEntity,now);
@@ -3347,11 +4200,27 @@ public sealed class GtavxrPedTouch : Script {
         for(int d=0;d<5;d++){
             int k=d+2;if((h.valid&(1<<k))==0)continue;
             Surface s=h.surfaces[k];float gap=s.Gap(h.pad[k]);
-            if(gap>.06f || gap<-.15f)continue;
+            if(gap>.06f || gap<((flatDigits&(1<<d))!=0?-.40f:-.15f))continue;
             Vector3 n=frame.InverseTransformVector(s.normal);
             int i=side*5+d;planes[4*i]=n.X;planes[4*i+1]=n.Y;planes[4*i+2]=n.Z;
-            planes[4*i+3]=Vector3.Dot(s.point-(wrist+shift),s.normal);
+            if((flatDigits&(1<<d))!=0){
+                // Bind fixed geometry to the ped frame, independently of the estimated wrist shift.
+                planes[4*i+3]=Vector3.Dot(s.point-new Vector3(frame.M41,frame.M42,frame.M43),s.normal);
+                planeMask|=1u<<(16+i);
+            }else planes[4*i+3]=Vector3.Dot(s.point-(wrist+shift),s.normal);
             planeMask|=1u<<i;
+        }
+        if(flatPad>=0 && !String.IsNullOrEmpty(sessionDir) && unchecked((uint)(now-h.lastFlatLog))>=1000){
+            h.lastFlatLog=now;
+            Vector3 observed=drawn+knuckle*(flatPad==0?.5f:1f);
+            if(flatPad>=2){
+                Vector3 end=Bone(p,distal[side,flatPad-2]);
+                observed=end+(end-Bone(p,middle[side,flatPad-2]))*.65f;
+            }
+            try{File.AppendAllText(Path.Combine(sessionDir,"flat-contact.log"),String.Format(CultureInfo.InvariantCulture,
+                "{0} hand={1} face={2} pad={3} correction_cm={4:F2} observed_gap_cm={5:F2}\n",
+                now,side,flatFace.normal.Z>.92f?"top":"wall",flatPad,100f*shift.Length(),100f*flatFace.Gap(observed)));}
+            catch(IOException){}catch(UnauthorizedAccessException){}
         }
         if(audit && unchecked((uint)(now-lastAudit[side]))>=100){
             lastAudit[side]=now;

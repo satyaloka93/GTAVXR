@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([ValidateSet('Menu','Port','Upstream','Status')][string]$Mode='Menu', [string]$Launcher, [string]$UpstreamSource)
+param([ValidateSet('Menu','Install','Port','Upstream','Status')][string]$Mode='Menu', [string]$Launcher, [string]$UpstreamSource)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -18,9 +18,25 @@ function Pick-Launcher {
         $saved = [IO.File]::ReadAllText($selection).Trim()
         if ($saved -and [IO.Path]::IsPathRooted($saved)) { $candidates += $saved }
     }
-    foreach ($candidate in ($candidates + $installedLauncher)) {
+    $candidates += $installedLauncher
+    $desktopLink=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'GTAVXR (PSVR2).lnk'
+    if(Test-Path -LiteralPath $desktopLink -PathType Leaf){
+        $shell=New-Object -ComObject WScript.Shell
+        $target=$shell.CreateShortcut($desktopLink).TargetPath
+        if($target){$candidates += $target}
+    }
+    foreach ($candidate in $candidates) {
         if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and (Read-Mode $candidate -SkipUnrecognized)) {
             return $candidate
+        }
+    }
+    if ($Mode -eq 'Install' -and !(Test-Path -LiteralPath $installedLauncher)) {
+        Write-Host '1. Select an existing portable GTAVXR.exe'
+        Write-Host "2. Install a new launcher at $installedLauncher"
+        switch (Read-Host 'Choose 1 or 2'){
+            '1' {}
+            '2' {return $installedLauncher}
+            default {throw 'Installation cancelled.'}
         }
     }
     Add-Type -AssemblyName System.Windows.Forms
@@ -59,6 +75,7 @@ function Read-Mode([string]$Path = $Launcher, [switch]$SkipUnrecognized) {
     if ($hash -eq '5E71783EE3CA147975262B79674DEC324316D65AE3CF9CAC6F850656B495A9C4') { return 'PSVR2.6 preview' }
     if ($hash -eq '1306EB1D5BBAAB79FB2DAEBD8702C47AF671BB0F0EF1212D33D31338D056851B') { return 'PSVR2.6' }
     if ($hash -eq '2B2ACE452156450D338E30B100B88D13AA5BB13A66861ADBE60C332FA9AF59F3') { return 'DriveV preview' }
+    if ($hash -eq 'E78AE1028AA7C77800924D3AD7DAC338C906FB0D70DDFA43160DB1C09EF85121') { return 'PSVR2.7' }
     if ($hash -eq $developmentHash) { return 'Development' }
     if (!$SkipUnrecognized) {
         throw "Unrecognized launcher at $Path ($hash). Select upstream 1.0.5, the PSVR2 release or its supported development launcher."
@@ -123,8 +140,17 @@ $selection = Join-Path $PSScriptRoot 'launcher-path.local.txt'
 $installedLauncher = Join-Path $env:LOCALAPPDATA 'Programs\GTAVXR\GTAVXR.exe'
 $release = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'release.json') | ConvertFrom-Json
 if (!$Launcher) { $Launcher = Pick-Launcher }
-$Launcher = (Resolve-Path -LiteralPath $Launcher).ProviderPath
-$current = Read-Mode
+$fresh = $Mode -eq 'Install' -and !(Test-Path -LiteralPath $Launcher)
+if ($fresh) {
+    $Launcher = [IO.Path]::GetFullPath($Launcher)
+    if ([IO.Path]::GetFileName($Launcher) -ne 'GTAVXR.exe') { throw 'Use GTAVXR.exe as the launcher name.' }
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Launcher))
+    $current='Fresh install'
+} else {
+    $Launcher = (Resolve-Path -LiteralPath $Launcher).ProviderPath
+    $current = Read-Mode
+}
+if ($Mode -eq 'Install') { $Mode='Port' }
 Write-Host "Launcher: $Launcher"
 if ($current -eq 'Port') { Write-Host "Active build: $($release.release)" }
 else { Write-Host "Active build: $current" }
@@ -145,7 +171,7 @@ $backup = Join-Path $folder 'GTAVXR.upstream-1.0.5.exe.bak'
 $lockPath = Join-Path $folder '.gtavxr-switch.lock'
 $lock = [IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
 try {
-    $current = Read-Mode
+    if (!$fresh -or (Test-Path -LiteralPath $Launcher)) { $fresh=$false; $current=Read-Mode }
     if ($current -eq $Mode) { Write-Host "Already using $Mode."; return }
     $temp = Join-Path $folder ('.gtavxr-switch-' + [guid]::NewGuid().ToString('N') + '.tmp')
     try {
@@ -162,6 +188,12 @@ try {
             $expected = $release.upstream
         }
         Require-Hash $temp $expected
+        if ($fresh) {
+            [IO.File]::Move($temp,$Launcher)
+            Require-Hash $Launcher $expected
+            Write-Host "Installed. Open $Launcher to set up GTA V Legacy Story Mode."
+            return
+        }
         if ((Read-Mode) -ne $current) { throw 'The launcher changed while switching.' }
         # File.Replace commits a single verified file atomically on the launcher volume.
         $previous = $temp + '.previous'

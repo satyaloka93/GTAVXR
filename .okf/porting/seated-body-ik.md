@@ -38,3 +38,7 @@ Use distinct, asymmetric coordinates for both hands and read back the values at 
 4. **Retest the counterexample.** Compare an upright bike, a low sport bike, the failing model and one previously good model. On each, inspect both eyes with both hands free, left only, right only, both held and one released. Refit, dismount and return. A saved arm-reach record and a saved body-pose anchor represent different results; report which was actually applied.
 
 [Recorded rejected seat geometries](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/tools/psvr2-crouch/tests/ride-seat-geometry.tsv) · [Coincident-seat fixtures](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/tools/psvr2-crouch/tests/ride-single-seat.tsv) · [Fit persistence](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/code/shared/bike_rider_fit.h) · [Native pose replay](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/tools/psvr2-crouch/tests/mounted_pose_test.cpp)
+
+### Motorcycle arm twist with a solid grasp
+
+The December 9 ride log recorded palm contact on the Akuma, Sanchez 2 and Sanchez. Palm clearance alone could not identify which arm looked twisted. The held-arm solver now carries the native elbow bend through the change in reach. For a bend facing sharply away from the bike's down/back plane, it biases the elbow toward that plane. Log each held side's final elbow bend and outward offset with the bike model on grip transitions. Check both arms in stereo before validating an individual model.

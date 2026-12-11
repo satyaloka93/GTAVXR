@@ -67,6 +67,12 @@ int GX_CALL create(const GxConfig*c,void**out) noexcept {
         {const auto fixed=gx_exe::repair_export_directory();const auto&early=gx_exe::load_time_result();   // normally already done at load
          if(!early.empty()){p->write(early+" at=load");gx_exe::load_time_result().clear();}else if(!fixed.empty())p->write(fixed);}
         {const auto cheeky=gx_cheeky::start_once();if(!cheeky.empty())p->write(cheeky);}    // before the eye chain loads nvngx_dlss.dll
+        static const bool manualParts=gx_support105::adjustCompactAndReload();
+        p->write(manualParts ? "Machine Pistol wrap aim, manual part pickup 7.5 cm" : "Stock compact aim and manual part pickup");
+        static const bool boltStops=gx_support105::tightenBoltStops();
+        p->write(boltStops ? "Manual bolt stops 90/15" : "Stock manual bolt stops");
+        static const bool wideSupport=gx_support105::mainHandPickupOnce();
+        p->write(wideSupport ? "COMPACT main-hand pickup 25 cm" : "COMPACT stock pickup");
         p->xr.rawMapMask=p->bikeMap.enable();
         p->write(p->xr.rawMapMask ? "BIKE map raw wrist enabled" : "BIKE map stock wrist gate");
         const std::wstring path(c->log_path);const auto directory=path.substr(0,path.find_last_of(L"/\\"));
@@ -142,6 +148,29 @@ extern "C" int GX_CALL GTAVXR_ReadInput(void*h,GxInput*out) noexcept {
     return guarded(h,[&](Bridge&b){
         native_xr::demand(out&&out->size==sizeof(*out)&&out->version==1,"INPUT_ABI");
         *out=b.xr.read_input();
+        const auto& xr=b.xr;
+        const auto now=GetTickCount64();
+        if (xr.bodyRelativeOnFoot && out->head_valid && xr.state==XR_SESSION_STATE_FOCUSED &&
+            !xr.panel && !xr.overlayState.visible && !xr.cheekyMenuOpen && !native_xr::seatSeated.load() &&
+            native_xr::stealthOnFoot.load() && now-native_xr::crouchReportMs.load()<200) {
+            const unsigned hands=xr.frame-xr.hudHandFrame<=2 ? xr.hudHandMask : 0;
+            // GTA reads this yaw for the ped heading. Eyes and controller poses have independent paths.
+            const bool moving=(xr.actions.stickActive&1) && !xr.actions.modifierActive &&
+                              std::hypot(out->stick[0][0],out->stick[0][1])>.18f;
+            const bool straight=moving && gx_body_heading::forwardIntent(out->stick[0][0],out->stick[0][1]);
+            const double offset=b.xr.footHeading.update(out->head,xr.hudGrip,hands,now,moving,straight);
+            if(moving && now>=b.xr.nextFootHeadingLog){
+                b.xr.nextFootHeadingLog=now+2000;
+                b.write("FOOT movement heading head_deg="+std::to_string(xr.footHeading.headDegrees())+
+                    " torso_deg="+std::to_string(xr.footHeading.torsoDegrees())+
+                    " applied_delta_deg="+std::to_string(offset*180/gx_body_heading::Pi)+
+                    " stick_x="+std::to_string(out->stick[0][0])+" stick_y="+std::to_string(out->stick[0][1])+
+                    " hands="+std::to_string(hands)+" cue="+xr.footHeading.inputSource());
+            }
+            gx_body_heading::rotateYaw(out->head,offset);
+        } else {
+            b.xr.footHeading.reset();
+        }
     });
 }
 // build165 item 18: the runtime floor (STAGE); valid 0 = no floor (the EXE falls back to the countdown).
@@ -218,6 +247,9 @@ extern "C" int GX_CALL GtavxrPsvr2SetBikeGrips3(int vehicle,uint32_t model,const
 }
 extern "C" int GX_CALL GtavxrCasSharpness1(int percent) noexcept {
     try { return gx_graphics::configure(percent); } catch(...) { return -1; }
+}
+extern "C" int GX_CALL GtavxrRegenSettings1(int value) noexcept {
+    try { return gx_regen::installed() ? gx_graphics::configureRegen(value) : -1; } catch(...) { return -1; }
 }
 extern "C" int GX_CALL GtavxrTestPicture1(int request) noexcept {
     return native_xr::pictureTimer.status(GetTickCount64(),request!=0);
@@ -320,14 +352,21 @@ extern "C" int GX_CALL GtavxrBikeApproach1(int vehicle,float* xyz) noexcept {
     std::copy_n(barApproach.delta,6,xyz);
     return int(barApproach.mask&3);
 }
-extern "C" void GX_CALL GtavxrDrivingEngine1(int vehicle,int radio,float rpm,float throttle) noexcept {
+extern "C" int GX_CALL GtavxrDrivingEngine2(int vehicle,int radio,float rpm,float throttle,int gear) noexcept {
     using namespace native_xr;
     std::lock_guard<std::mutex> lock(motorMutex);
     auto tick=GetTickCount64();
     if(vehicle!=motor.vehicle)motor={};
     motor.vehicle=vehicle;motor.tick=tick;motor.radio=radio!=0;
     if(motor.radio)motor.lastRadio=tick;
-    motor.rpm=rpm;motor.throttle=throttle;
+    motor.rpm=rpm;motor.throttle=throttle;motor.gear=unsigned(std::clamp(gear,0,20));
+    return senseGearRequested.load(std::memory_order_relaxed) ? 1 : 0;
+}
+extern "C" int GX_CALL GtavxrDrivingEngine3(int vehicle,int radio,float rpm,float throttle,int gear,int /*brake*/) noexcept {
+    return GtavxrDrivingEngine2(vehicle,radio,rpm,throttle,gear);
+}
+extern "C" void GX_CALL GtavxrDrivingEngine1(int vehicle,int radio,float rpm,float throttle) noexcept {
+    GtavxrDrivingEngine2(vehicle,radio,rpm,throttle,0);
 }
 extern "C" void GX_CALL GtavxrPictureContext1(const char* context) noexcept {
     std::lock_guard<std::mutex> lock(native_xr::carPictureMutex);
@@ -347,6 +386,9 @@ extern "C" int GX_CALL GtavxrPsvr2BikeFireAim1(int vehicle,float* ray) noexcept 
 }
 extern "C" int GX_CALL GtavxrPsvr2DrivebyAim1(int vehicle,float* ray) noexcept {
     return native_xr::drivebyTarget.read(vehicle,ray,GetTickCount64());
+}
+extern "C" float GX_CALL GtavxrDriverBrake1(int vehicle) noexcept {
+    return native_xr::driverBrake.read(vehicle,GetTickCount64());
 }
 extern "C" float GX_CALL GtavxrPsvr2BikeDriveStick1(int vehicle) noexcept {
     return native_xr::drivebyTarget.readStick(vehicle,GetTickCount64());
@@ -376,6 +418,13 @@ extern "C" float GX_CALL GtavxrPhoneDriveStick1(int* hostPhone) noexcept {
 }
 extern "C" void GX_CALL GtavxrPsvr2WeaponFeedback1(int family,int mask,int driver) noexcept {
     native_xr::weaponFeedback(family,mask,driver!=0,GetTickCount64());
+}
+extern "C" void GX_CALL GtavxrPsvr2WeaponFeedback2(int family,int mask,int driver,int kind) noexcept {
+    native_xr::weaponFeedback(family,mask,driver!=0,GetTickCount64(),unsigned(kind));
+}
+extern "C" int GX_CALL GtavxrPsvr2WeaponFeedback3(int family,int mask,int driver,int kind,int gunMask) noexcept {
+    native_xr::weaponFeedback(family,mask,driver!=0,GetTickCount64(),unsigned(kind),unsigned(gunMask));
+    return native_xr::senseGunRequested.load(std::memory_order_relaxed) ? 1 : 0;
 }
 extern "C" int GX_CALL GtavxrPsvr2FireInput1() noexcept {
     return native_xr::fireInput(GetTickCount64());
@@ -597,6 +646,9 @@ extern "C" int GX_CALL GtavxrSetScopePanel1(void*h,const GxScopePanel*p) noexcep
     return result?result:(accepted?0:1);
 }
 
+extern "C" int GX_CALL GtavxrReadFootWristTargets1(float* sample) noexcept {
+    return sample ? native_xr::footWristTargets.read(sample,GetTickCount64()) : 0;
+}
 extern "C" int GX_CALL GtavxrReadPedHands1(float* sample) noexcept {
     return sample ? native_xr::pedContact.read(sample,GetTickCount64()) : 0;
 }
@@ -615,6 +667,24 @@ extern "C" void GX_CALL GtavxrScopedCameraFov1(float degrees) noexcept {
     if(std::isfinite(degrees) && degrees>=.1f && degrees<179.f)
         native_xr::scopeFovSample.store((GetTickCount64()<<16)|uint64_t(std::lround(degrees*100.f)));
 }
+// Read the active manual magazine/bolt machine, including its weapon-instance token.
+extern "C" unsigned GX_CALL GtavxrManualChamberState1(uint64_t* token) noexcept {
+    static const auto machine=[]()->const void*{
+        if(!gx_support105::locate())return nullptr;
+        auto image=reinterpret_cast<const unsigned char*>(GetModuleHandleW(nullptr));
+        const unsigned char site[]={0x48,0x8d,0x0d,0x18,0x82,0x6f,0x02,0xe8,0x73,0xe4,0x0c,0x00};
+        return !std::memcmp(image+0x124831,site,sizeof(site)) ? image+0x281ca50 : nullptr;
+    }();
+    struct { unsigned mag,slide; unsigned char chambered,started; unsigned char pad[6];uint64_t weapon; } s{};
+    SIZE_T copied=0;
+    if(!token || !machine || !ReadProcessMemory(GetCurrentProcess(),machine,&s,sizeof(s),&copied) ||
+       copied!=sizeof(s) || !s.started || !s.weapon || s.mag>5 || s.slide>2)return 0;
+    *token=s.weapon;
+    return 1u | (s.slide<<1) | (s.chambered?8u:0u) | (s.mag==0?16u:0u) | (s.mag<<5);
+}
+extern "C" void GX_CALL GtavxrReloadClick1() noexcept {
+    native_xr::reloadClick=GetTickCount64();
+}
 extern "C" unsigned GX_CALL GtavxrReadMeleeAudio1() noexcept {
     return native_xr::meleeAudio.read(GetTickCount64()) | native_xr::meleeMotionQuery.exchange(0);
 }
@@ -624,6 +694,43 @@ extern "C" int GX_CALL GtavxrWeaponSupportHand1() noexcept {
     const auto sample=native_xr::weaponFitHand.load();
     return sample && now-(sample>>2)<85 ? int(sample&3)-1 : -1;
 }
+// The 1.0.5 compact WRAP solver reads this gun-local frame under its gameplay lock.
+extern "C" int GX_CALL GtavxrCompactWrap1(unsigned kind, uintptr_t object, int side,
+                                          float x,float y,float z) noexcept {
+    if((kind!=1 && kind!=2) || !object || side!=0 ||
+       !(std::abs(x)<.30f && std::abs(y)<.15f && std::abs(z)<.20f))return 0;
+    static const auto image=[]()->unsigned char*{
+        if(!gx_support105::locate())return nullptr;
+        auto base=reinterpret_cast<unsigned char*>(GetModuleHandleW(nullptr));
+        const unsigned char lock[]={0xf0,0x44,0x0f,0xb1,0x2d,0xdb,0xca,0xa4,0x02};
+        const unsigned char holds[]={0x4c,0x8d,0x05,0x43,0xd3,0xa6,0x02};
+        return !std::memcmp(base+0x751d8,lock,sizeof(lock)) &&
+               !std::memcmp(base+0x751f6,holds,sizeof(holds)) ? base : nullptr;
+    }();
+    if(!image)return 0;
+    auto gate=reinterpret_cast<volatile LONG*>(image+0x2ac1cbc);
+    if(InterlockedCompareExchange(gate,1,0)!=0)return 0;
+    auto hold=image+0x2ae2540; // slot zero, left support
+    uintptr_t owner=0;
+    std::memcpy(&owner,hold,sizeof(owner));
+    const bool matches=owner==object && hold[8]==1;
+    if(matches){
+        // Captured skeleton calibration: palm to middle knuckle = -row1,
+        // little to index knuckle = -row2. The left fingers curl toward -Y.
+        const double hand[12]={0,-1,0,-1,0,0,0,0,-1,x,y,z};
+        // Under the fore-end, knuckles face across the receiver and fingers curl upward.
+        constexpr double c=.8660254037844386;
+        const double under[12]={0,0,1,-.5,c,0,-c,-.5,0,x,y,z};
+        std::memcpy(hold+24,kind==2 ? under : hand,sizeof(hand));
+        hold[10]=0x3d; // Only this acquired frame owns its final support point.
+    }
+    InterlockedExchange(gate,0);
+    return matches;
+}
+extern "C" int GX_CALL GtavxrPistolWrap1(unsigned weapon, uintptr_t object, int side,
+                                        float x,float y,float z) noexcept {
+    return weapon==0x1b06d571 ? GtavxrCompactWrap1(1,object,side,x,y,z) : 0;
+}
 extern "C" unsigned GX_CALL GtavxrShotgunLight1(unsigned weapon) noexcept {
     const auto now=GetTickCount64();
     native_xr::shotgunLightContext=weapon ? (uint64_t(weapon)<<32)|uint32_t(now) : 0;
@@ -632,6 +739,9 @@ extern "C" unsigned GX_CALL GtavxrShotgunLight1(unsigned weapon) noexcept {
     const unsigned binding=weapon && uint32_t(held>>32)==weapon && uint32_t(now)-(uint32_t(held)&~7u)<90 ? unsigned(held)&6u : 0u;
     const bool edge=weapon && uint32_t(request>>32)==weapon && uint32_t(now)-(uint32_t(request)&~1u)<=180;
     return binding|(edge ? ((request&1) ? 1u : 8u) : 0u);
+}
+extern "C" void GX_CALL GtavxrHeldMelee1(unsigned hand,unsigned family) noexcept {
+    native_xr::heldMeleeSample=hand<2 && family>0 && family<=3 ? (GetTickCount64()<<3)|(hand<<2)|family : 0;
 }
 extern "C" void GX_CALL GtavxrMeleeSwingHaptic1(unsigned hand,unsigned fistOnly) noexcept {
     if(hand<2)native_xr::meleeSwingRequest[hand]=(GetTickCount64()<<1)|(fistOnly!=0);

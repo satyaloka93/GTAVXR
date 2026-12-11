@@ -4,7 +4,8 @@
 
 namespace gx_bike_settings
 {
-struct Setting { const wchar_t* key; int minimum, maximum, initial, step; };
+struct Setting { const wchar_t* key; int minimum, maximum, initial, step; const wchar_t* group=nullptr; };
+inline constexpr Setting bodyHeading{L"BodyRelativeOnFoot",0,1,0,1,L"Movement"};
 inline constexpr Setting riderEye{L"StandingEyeHeightCm",0,230,0,1};
 inline constexpr Setting sensitivity{L"SensitivityPercent",50,200,100,10};
 inline constexpr Setting viewHeight{L"ViewHeightCm",-20,20,-6,1};
@@ -40,7 +41,7 @@ inline int read(const Setting& setting,unsigned model=0,bool* found=nullptr)
     const auto dir=directory();
     wchar_t value[32];
     if (found) *found=false;
-    if (dir.empty() || !GetPrivateProfileStringW(section(model).c_str(),setting.key,L"",value,32,(dir+L"\\bike.ini").c_str()))
+    if (dir.empty() || !GetPrivateProfileStringW(setting.group ? setting.group : section(model).c_str(),setting.key,L"",value,32,(dir+L"\\bike.ini").c_str()))
         return model ? read(setting) : setting.initial;
     wchar_t* end=nullptr;
     const long result=std::wcstol(value,&end,10);
@@ -62,7 +63,7 @@ inline bool write(const Setting& setting,int value,unsigned model=0)
     const auto dir=directory();
     if (dir.empty() || value<setting.minimum || value>setting.maximum) return false;
     if (!CreateDirectoryW(dir.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS) return false;
-    return WritePrivateProfileStringW(section(model).c_str(),setting.key,std::to_wstring(value).c_str(),(dir+L"\\bike.ini").c_str())!=0;
+    return WritePrivateProfileStringW(setting.group ? setting.group : section(model).c_str(),setting.key,std::to_wstring(value).c_str(),(dir+L"\\bike.ini").c_str())!=0;
 }
 // XR seat-local axes (right, up, back). One record commits both grips together.
 struct GripCenter { int x{},y{},z{}; };

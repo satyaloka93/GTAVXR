@@ -351,6 +351,14 @@ static bool settingsPage(void*,Transport&m){
 #ifdef GTAVXR_PSVR2_TRAINER
  m.add("Graphics",ActionRow,"",GraphicsSettingsPage,0,Psvr2Setting);
  m.add("Bike & Vehicle Settings",ActionRow,"",BikeSettingsPage,0,Psvr2Setting);
+ static int bodyRelative=gx_bike_settings::read(gx_bike_settings::bodyHeading);
+ if(m.add("Body-relative on foot",ChoiceRow,bodyRelative ? "On" : "Off",-1,0,Psvr2Setting) &&
+    (m.event()==Accept || m.event()==Left || m.event()==Right)){
+  if(gx_bike_settings::write(gx_bike_settings::bodyHeading,!bodyRelative))bodyRelative=!bodyRelative;
+  else showActionMessage("Could not save the movement setting.");
+  m.rows.back().value=bodyRelative ? "On" : "Off";
+ }
+ m.description("Look around independently. Turn your body with the right stick or by turning your head and both hands together.");
  Psvr2Settings::testPicture(m);
 #endif
  if(result.route==SettingsThemes)stack.enter(ThemesPage,pages);

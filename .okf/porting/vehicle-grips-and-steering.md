@@ -3,7 +3,7 @@ type: case-study
 title: Grabbing and steering a vehicle
 description: Measuring pickup at the visible palm, deriving continuous steering from tracked hands, and handing controls back safely.
 tags: [vr, porting, driving, openxr, haptics]
-timestamp: '2026-12-08'
+timestamp: '2026-12-09'
 ---
 
 # Grabbing and steering a vehicle
@@ -21,6 +21,10 @@ rim_distance = hypot(hypot(x, y) - R, d)
 ```
 
 A point in front of the hub can be close to the center and still far from the rim. Preserve the sign of depth in the diagnostic even though distance is unsigned. The GTA implementation models an 18 cm radius, allows a 7 cm pickup tolerance and rejects render samples older than 90 ms or predating a release. It also checks that the controller is tracked. For a different game, measure the mesh, controller-to-palm offset and update latency first. A yoke or a handlebar needs its own handle segments or authored grip markers.
+
+GTA's Blazer quad uses bike handling data and has two real `hbgrip_l` and `hbgrip_r` bones about 64 cm apart. The vehicle predicate for cars can also accept this quad. Check the quad predicate before assigning steering ownership. Use the handlebar route and the installed `veh@bike@quad@front@base` clips for `LAYOUT_BIKE_QUAD` and `LAYOUT_BIKE_QUAD_AQUA`. The stock Blazer uses 35° steering lock. Keep that handling value separate from the car wheel travel and verify fresh grip markers, a parked fit and both directions of steering on the actual mount.
+
+The Stryder (`0x11F58A5A`) is classified as a quadbike and uses `LAYOUT_BIKE_SPORT` and `veh@bike@sport@front@base`. Its two authored grip bones span about 65 cm and its stock steering lock is 35°. Check the exact vehicle model at mount and log the final input route, layout and resolved grip bones. A fit on the Blazer or Bagger does not exercise the Stryder layout.
 
 The regression test deliberately makes the two measurements disagree. With the visible palm 1.2 cm from the rim and the old controller estimate 30.9 cm away, a squeeze must attach. With the palm 30 cm in front of **or** behind the rim and the estimate only 1.8 cm away, it must stay free. Repeat with an expired sample, one missing hand and the same vehicle after re-entry. For a latched grab, check the chosen clock and finger curl in stereo as well as the input mask. [Rendered palm measurement](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/tools/psvr2-crouch/native/bike_fingers_105.inl) · [Pickup and handoff replay](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/code/bridge/tests/bike_vehicle_aim_test.cpp)
 
@@ -53,7 +57,7 @@ For a headset check use the same vehicle. Inspect the pickup receipt for the ren
 | Clearing the motorcycle animation flag brings back the prop, but the phone is still absent in stereo | In the parked Sultan/Bati comparison, clearing ped reset flag 198 each script tick let the existing Bati phone task enter state 4. GTA created the stock handset, reported it visible and attached to the rider, and deleted it on stow. The Bati after-picture still showed no phone in either eye. The Sultan picture showed the home screen in both eyes. | On a manual open with right-controller tracking, compare the handset world transform, the tracked wrist and the actual render-eye matrices at the capture frame. The ordinary gameplay camera is several metres behind the rider in the probe and cannot establish what either VR eye saw. The automated exit input timed out even though the held object, phone task and host phone ownership had all cleared. |
 | Manual phone use on the Bati with flag 198 cleared | In session `20261206T030958-42eeff7e0261`, both eyes showed GTA’s stock phone and its app icons in the driver’s right hand on the Sultan (frame 36496) and the Bati (frame 45023). The phone origin projected onto its screen in all four images. Its distance from the physical controller was 6.8 cm in the car and 6.2 cm on the bike. Both phones stowed. | Clear flag 198 every game tick while the local bike driver’s phone is open and its task is running. Release the override on stow. Capture the rendered eyes with right-hand tracking and ownership confirmed. This test covered manual takeout on a parked motorcycle. The rider subsequently confirmed phone visibility on both a bicycle and a motorcycle. Incoming-call visuals still need a headset check. |
 | Grip by the ear is swallowed by driving | Route a fresh squeeze at the ear through the native selection gesture. Keep its stick and release available through confirmation. | Open while holstered and while armed, move the hand away, select, then resume steering. |
-| A jump binding breaks menu confirmation | Preserve the normal confirm button. Issue jump as an on-foot gameplay action. Re-arm after a held confirm returns to gameplay. | Confirm in the game menu and trainer, close while holding, release, then jump. |
+| A jump binding breaks menu confirmation | Preserve the normal confirm button. Issue jump as an on-foot gameplay action. Re-arm after a held confirm returns to gameplay. | Confirm in the game menu and trainer, close while holding, release, then jump. With a weapon drawn and grip held, confirm Cross/A reaches jump and right-stick down crouches. Verify that an active D-pad shift still owns the stick. The first few game-thread decisions appear in `foot-controls.log`. |
 | Engine buzz persists in a free hand; radio bass feels like road vibration | Gate output by the current contact mask for each hand. If stereo audio includes music, use engine telemetry while the radio plays. Trigger weapon pulses from a confirmed shot and the firing/support hand state. | With distinct left and right signals, cycle through neither, left, both, right and neither. Test radio on/off and one- and two-handed firing. |
 
 Exercise these transitions on each supported interaction profile. Log binding paths, physical edges, delivered input and game response. On GTAVXR a script reading left-stick throttle proved the value crossed the bridge; pedal readback and speed were the next checks for whether the car used it. [Input routing](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/code/bridge/session.h) · [Per-hand audio replay](https://github.com/satyaloka93/GTAVXR/blob/v1.0.5-psvr2.3/code/bridge/tests/bike_audio_test.cpp)
@@ -81,3 +85,17 @@ cmake --build build/input-replay --config Release --target bike_vehicle_aim_test
 ```
 
 The replays check pose geometry, routing and output under controlled inputs. For a new port, finish with a headset comparison on the normal launcher, using the same vehicle, viewpoint, grab, release and re-entry sequence. [Diagnostic workflow](diagnosing-a-vr-port.md)
+
+## Optional Sense haptics
+
+Use the game's current gear for a shift event. Establish a baseline when the driver or right grip changes so entering a car does not kick the trigger. Send the same grip-gated stereo road envelope used by OpenXR to the optional Toolkit PCM mixer. Radio playback switches to engine telemetry upstream of both outputs.
+
+Bridge presence is a runtime capability. A versioned local channel and a 160 ms driver heartbeat govern handoff. The game does not wait for Toolkit, and confirmed shots retain the existing weapon-hand and support-hand checks. Exercise lost heartbeats, late connections, focus changes and a dry trigger press alongside gear and recoil tests.
+
+For adaptive trigger pull, separate the continuously held weapon from the shot event. Put a light mechanical wall on the firing hand before a shot and restore it after recoil. The first brake implementation gated the hardware slope on both L2 travel and GTA’s sampled brake action. After a report of pulsing, arm the slope on left-hand driving grip ownership and let trigger travel engage it mechanically. Fade the separate left grip motor through the first half of the squeeze to keep engine vibration from masking the brake. Test a slow squeeze, repeated threshold crossings, a hold and release with one unchanged hardware profile. Brake eligibility is independent of engine state, including on bicycles.
+
+## Brake input and right-hand aim
+
+A rider felt L2 brake resistance while the right hand raised a gun. The bike log recorded both grip latches. Earlier replays checked the fork’s weapon toggle and left-stick braking but allowed physical L2 to reach the host as general gamepad LT. On a steering grip, the rider script now claims analog L2 for the current vehicle’s brake. The XR bridge keeps the physical sample for haptics and clears LT in the input it returns to the host. On an intentional drive-by, the right-hand weapon route stays active. The first few brake presses per vehicle record the control, pressure, native write result and drive-by state in `driveby-aim.log`.
+
+Replay a partial and full squeeze on both a handlebar and a wheel. Inspect the outgoing host trigger, the value reaching the driver script and the weapon state in the same frame. Use a private haptics channel for the replay so a running desktop bridge cannot receive test output.

@@ -25,4 +25,23 @@ inline int configure(int value) {
     percent().store(value);
     return value;
 }
+// Bit 0 enables REGEN. Bit 1 selects the reduced foveated model input.
+inline std::atomic<int>& regen() {
+    static std::atomic<int> current{[] {
+        const auto file=settingsFile();
+        if(file.empty())return 2;
+        const UINT value=GetPrivateProfileIntW(L"Graphics",L"CheekyRegen",2,file.c_str());
+        return value<=3 ? int(value) : 2;
+    }()};
+    return current;
+}
+inline int configureRegen(int value) {
+    if(value==-1)return regen().load(std::memory_order_relaxed);
+    if(value<0 || value>3)return -1;
+    const auto dir=gx_bike_settings::directory(),file=settingsFile();
+    if(dir.empty() || (!CreateDirectoryW(dir.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS))return -1;
+    if(!WritePrivateProfileStringW(L"Graphics",L"CheekyRegen",std::to_wstring(value).c_str(),file.c_str()))return -1;
+    regen().store(value,std::memory_order_relaxed);
+    return value;
+}
 }

@@ -102,8 +102,8 @@ namespace GtavxrSuite {
                 string destination = SafeFs.Under(directory, member.path);
                 FileRef file = member;
                 string expected = member.sha256;
-                if (member.path == Bridge) expected = "523E87C0A47959C09B14A6EE8F0AB405914D758C5B36C575E3F3C4D897C7BF71";
-                if (member.path == Trainer) expected = "B02F4EA5A49780C459C81CD91E0FB4FE64C03307FC3D9433BC2B440B114242F5";
+                if (member.path == Bridge) expected = "D25C3A7F8BED833F666E696A328D0B94551E5A7CA4148E0E5677B23F168AC6D7";
+                if (member.path == Trainer) expected = "25A3DADF0BB524DF7353F3F1FFB4E93AB8947477438CBC74DFBBF7B546491B8F";
                 if (File.Exists(destination) && SafeFs.Hash(destination) == expected) continue;
                 if (member.path == Bridge || member.path == Trainer) file = Extract(blobs, directory, member.path);
                 if (!String.Equals(file.sha256, expected, StringComparison.OrdinalIgnoreCase))

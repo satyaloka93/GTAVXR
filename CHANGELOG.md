@@ -1,5 +1,9 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.8
+
+- Added body-relative walking and standing turns, revised compact support poses, manual reload audio and rifle feedback, and optional PSVR2 Sense trigger effects. The Windows installer supports fresh installs, upgrades, and switching back to upstream. [Setup and full changes](docs/releases/PSVR2.8.md)
+
 ## 1.0.5-psvr2.7
 
 - Added optional DriveV 7.5 Legacy handling for cars and bikes, single-ZIP import, and direct switcher upgrades from PSVR2.6. [Installation and rollback](docs/releases/PSVR2.7.md)

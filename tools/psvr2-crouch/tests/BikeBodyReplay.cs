@@ -220,6 +220,47 @@ class BikeBodyReplay
               !DrivingFireGuard.IsFirearm(GTA.WeaponGroup.Melee) &&
               !DrivingFireGuard.IsFirearm(GTA.WeaponGroup.FireExtinguisher), "on-foot firearm scope");
         Console.WriteLine("Car chord, brake, equip, held-trigger, swap and input-loss fire checks passed.");
+        uint[] meleeWeapons={0x958A4A8Fu,0x6589186Au,0x99B507EAu,0x92A27487u,0xF9E6AA4Bu,0xDD5DF8D9u,
+            0xDFE37640u,0x678B81B1u,0x8BB05FD7u,0xDAC00025u,0x84BD7BFDu,0x4E875F73u,0x19044EE0u,
+            0xF9DCBF2Du,0xCD274149u,0x3813FC08u,0x440E4788u,0x94117305u,0xD8DF3C3Cu};
+        foreach(uint weapon in meleeWeapons){
+            var cues=PhysicalMeleeAudio.Voice(weapon,false);
+            Check(cues.Family!=0 && cues.Swing!=0 && cues.Surface!=0 && cues.Ped!=0 && cues.Swing!=cues.Ped,
+                  "missing cue for melee weapon "+weapon.ToString("X8"));
+        }
+        Check(PhysicalMeleeAudio.Voice(0x958A4A8Fu,true).Family==2 &&
+              PhysicalMeleeAudio.Voice(0x99B507EAu,true).Family==3 &&
+              PhysicalMeleeAudio.Voice(0xA2719263u,true).Family==0 &&
+              PhysicalMeleeAudio.Voice(0x1B06D571u,false).Family==0 &&
+              PhysicalMeleeAudio.Voice(0x11223344u,true).Family!=0,"melee family, fist, firearm or fallback route");
+        Check(PhysicalMeleeAudio.Voice(0x958A4A8Fu,false).Ped==0x73DE0E18u &&
+              PhysicalMeleeAudio.Voice(0x678B81B1u,false).Swing==0x9A55A479u,"bat torso and nightstick swipe cues");
+        Check(PhysicalMeleeAudio.SwingLayer(0x958A4A8Fu)==PhysicalMeleeAudio.Voice(0x678B81B1u,true).Swing &&
+              PhysicalMeleeAudio.SwingLayer(0x678B81B1u)==0,"bat swing layer must leave the baton untouched");
+        foreach(uint weapon in new[]{0x1B06D571u,0x5EF9FEC4u,0x22D8FE39u,0xDB1AA450u})
+            Check(GtavxrPedTouch.CompactGrip(weapon)==GtavxrPedTouch.SupportGrip.Pistol,"compact grip classification");
+        foreach(uint weapon in new[]{0x13532244u,0xBD248B55u,0x14E5AFD5u})
+            Check(GtavxrPedTouch.CompactGrip(weapon)==GtavxrPedTouch.SupportGrip.ForeEnd,"compact fore-end classification");
+        Check(GtavxrPedTouch.CompactGrip(0x1D073A89u)==GtavxrPedTouch.SupportGrip.None,"preserve shotgun grip path");
+        Vector3 micro,mini,microShape,miniShape;
+        Check(GtavxrPedTouch.SupportSection(0x13532244u,out micro,out microShape),"Micro SMG mesh section");
+        Check(GtavxrPedTouch.SupportSection(0xBD248B55u,out mini,out miniShape) && micro.X>mini.X &&
+              micro.Z<0 && mini.Z>0 && microShape.X>miniShape.X,"compact receivers have distinct underside positions and widths");
+        Vector3 handle,tip;
+        Check(StunRodContact.FindEnds(new Vector3(-.04f,-.04f,-.24f),new Vector3(.04f,.04f,.32f),
+              new Vector3(0,0,.24f),out handle,out tip) && handle.Z>0 && tip.Z<0,"rod handle reverses the dominant axis");
+        Check(StunRodContact.FindEnds(new Vector3(-.24f,-.04f,-.04f),new Vector3(.32f,.04f,.04f),
+              new Vector3(-.20f,0,0),out handle,out tip) && handle.X<0 && tip.X>0,"rod follows the attached model's axis");
+        Check(!StunRodContact.FindEnds(Vector3.Zero,new Vector3(.05f,.05f,.05f),Vector3.Zero,out handle,out tip),
+              "invalid model dimensions admit no strike");
+        Check(StunRodContact.SweepAllowed(Vector3.Zero,new Vector3(0,.08f,0),33) &&
+              !StunRodContact.SweepAllowed(Vector3.Zero,new Vector3(0,.8f,0),33) &&
+              !StunRodContact.SweepAllowed(Vector3.Zero,new Vector3(0,.08f,0),86) &&
+              !StunRodContact.SweepAllowed(Vector3.Zero,Vector3.Zero,33),"rod rejects held pose, warps and stale samples");
+        Check(StunRodContact.ActiveStroke(1000,0,1040) && !StunRodContact.ActiveStroke(1000,1000,1040) &&
+              !StunRodContact.ActiveStroke(0,0,1040) && !StunRodContact.ActiveStroke(1000,0,1351) &&
+              StunRodContact.ActiveStroke(1400,1000,1410),"only one hit per deliberate rod stroke");
+        Console.WriteLine("19 melee weapon cue routes, fist and firearm isolation, and custom melee fallback passed.");
     }
     static void Main(string[] args){
         var phone=new BikeHandsetTask();
@@ -318,6 +359,14 @@ class BikeBodyReplay
         Check(bias.Y>0 && bias.Z<0 && bias.Length()<=.05001f,"bounded signed palm correction");
         Check(BikeBodyPose.ContactBias(bias,V(.3f,0,0),.04f)==Vector3.Zero,"discard discontinuous target");
         Check(BikeBodyPose.DictionaryFor(0)==null,"unknown layout");
+        Check(GtavxrPsvr2Crouch.UsesHandlebars(false,true,false) &&
+              !GtavxrPsvr2Crouch.UsesHandlebars(false,false,false) &&
+              GtavxrPsvr2Crouch.UsesHandlebars(true,false,false) &&
+              GtavxrPsvr2Crouch.UsesHandlebars(false,false,true),"quadbike must use handlebars independently of the game's bike classification");
+        Check(GtavxrPsvr2Crouch.UsesQuadBars(0x11F58A5Au,false) &&
+              !GtavxrPsvr2Crouch.UsesQuadBars(0x806B9CC3u,false),"route the Stryder's real handlebars without classifying the Bagger as a quad");
+        Check(BikeBodyPose.DictionaryFor(unchecked((int)0xA9178944u))=="veh@bike@quad@front@base" &&
+              BikeBodyPose.DictionaryFor(0x286D4BA9)=="veh@bike@quad@front@base","quadbike riding clips");
         Console.WriteLine("Recorded Bati, bilateral clearance, grip geometry and wrist targeting passed.");
     }
 }

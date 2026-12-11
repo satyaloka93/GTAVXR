@@ -92,6 +92,46 @@ void testFingerLatches() {
     // Squeeze controls only the selected hand in the final draw. Verify the
     // points consumed by collision queries against that same rendered palette.
     rig.foot=true;
+    rig.restoreTrackedWrists=true;rig.wristMask=3;
+    const auto leftTarget=pos(3)+XMVectorSet(-.08f,.025f,-.03f,0);
+    const auto rightTarget=pos(3+sideBones)+XMVectorSet(.035f,.03f,.08f,0);
+    XMStoreFloat4x4(&rig.wristTargets[0],XMMatrixTranslationFromVector(leftTarget));
+    XMStoreFloat4x4(&rig.wristTargets[1],XMMatrixTranslationFromVector(rightTarget));
+    check(applyHands(rig,&sk,cache),"Stun Rod tracked wrists rejected");
+    check(length3(pos(3)-leftTarget)<.001f && length3(pos(3+sideBones)-rightTarget)<.001f,
+          "Stun Rod wrists did not follow independent controllers");
+    cache.restore(actor,&sk);
+    rig.wristMask=rig.wristOrientationMask=2;
+    const auto movedRight=rightTarget+XMVectorSet(-.015f,-.03f,.03f,0);
+    const auto turnedRight=XMMatrixRotationZ(.6f)*XMMatrixTranslationFromVector(movedRight);
+    XMStoreFloat4x4(&rig.wristTargets[1],turnedRight);
+    // The equipped rod can animate the wrist downward by 90 degrees.
+    // The independent reference must replace that orientation on the first draw.
+    XMStoreFloat4x4(&palette[3+sideBones],XMMatrixRotationX(-XM_PIDIV2)*XMMatrixTranslationFromVector(pos(3+sideBones)));
+    check(applyHands(rig,&sk,cache),"Stun Rod remaining wrist rejected");
+    check(same(palette[3],initial[3]) && length3(pos(3+sideBones)-movedRight)<.001f &&
+          length3(affine(palette[3+sideBones]).r[0]-turnedRight.r[0])<.001f,
+          "Stun Rod wrist did not rotate or tracking loss disturbed the other arm");
+    cache.restore(actor,&sk);
+    palette[3+sideBones]=initial[3+sideBones];
+    rig.restoreTrackedWrists=false;rig.wristMask=rig.wristOrientationMask=0;
+    check(!std::memcmp(initial.data(),palette.data(),sizeof(palette)),"Stun Rod fit survived release");
+    std::puts("PASS Stun Rod independent wrist tracking, rotation, tracking loss and release");
+    const GripSection receiver{-.026f,.026f,-.081f,.007f};
+    check(receiver.intersects(-.04f,0,.08f,0),"finger link can cross a receiver with both endpoints outside");
+    check(!receiver.intersects(-.04f,.012f,.08f,0),"palm-side sweep must stay below the receiver");
+    for(float halfWidth:{.0185f,.0255f}){
+        const GripSection skin{-halfWidth-.005f,halfWidth+.005f,-.068f,.005f};
+        float x=.005f,y=.014f;
+        for(float segment:{.034f,.024f,.018f}){
+            float dx,dy;
+            check(receiverLink(x,y,segment,skin,dx,dy),"no path around the receiver");
+            check(!skin.intersects(x,y,dx,dy) && std::abs(std::hypot(dx,dy)-segment)<1e-5f,
+                  "receiver link length or clearance");
+            x+=dx;y+=dy;
+        }
+        check(std::abs(x-skin.x1)<.002f && y<-.012f,"fingertip floating away from receiver side");
+    }
     for(int side=0;side<2;++side){
         int wrist=3+side*sideBones,primary=3+(1-side)*sideBones;
         auto goal=(pos(wrist)+pos(wrist+7))*.5f+XMVectorSet(side?-.045f:.045f,.012f,-.035f,0);
@@ -104,21 +144,21 @@ void testFingerLatches() {
         check(dot3(knuckles,XMVectorSet(0,0,1,0))>.99f,"support index below little finger");
         cache.restore(actor,&sk);
         check(!std::memcmp(initial.data(),palette.data(),sizeof(palette)),"support survived release");
-        for(int model:{1,2}){
+        for(int model:{1,2,3}){
             rig.compactWeapon=model;
             rig.supportForward=model==1?XMFLOAT3{0,1,0}:XMFLOAT3{side?-1.f:1.f,0,0};
             rig.supportUp=model==1?XMFLOAT3{0,0,1}:XMFLOAT3{0,1,0};
             const auto axis=XMLoadFloat3(&rig.supportUp);
             const auto along=XMLoadFloat3(&rig.supportForward);
             const auto outward=XMVector3Cross(along,axis)*(side==0?-1.f:1.f);
-            auto centre=goal-outward*(model==1?.035f:.039f)+along*.026f;
+            rig.supportShape=model==1 ? XMFLOAT3{.015f,.030f,0} : XMFLOAT3{.019f,0,.074f};
+            auto centre=goal-outward*(model==1?.029f:.019f)+along*(model==1?.021f:.012f);
             XMStoreFloat3(&rig.supportPalm,centre-pos(primary));
             check(applyHands(rig,&sk,cache),"compact support draw failed");
-            for(int d=1;d<5;d++){
+            check(rig.compactLinks==15 && rig.compactIntrusions==0,"drawn finger link penetrated the measured grip section");
+            for(int d=0;d<5;d++){
                 int first=wrist+1+3*d;
                 for(int k=1;k<=2;k++){
-                    auto radial=pos(first+k)-centre;radial-=axis*dot3(radial,axis);
-                    check(length3(radial)>(model==1?.030f:.034f),"support digit crossed compact grip");
                     float before=length3(affine(initial[first+k]).r[3]-affine(initial[first+k-1]).r[3]);
                     check(std::abs(before-length3(pos(first+k)-pos(first+k-1)))<.0005f,"support length changed");
                 }
@@ -126,6 +166,102 @@ void testFingerLatches() {
             for(int j=primary-2;j<primary+16;++j)check(same(palette[j],initial[j]),"compact pose changed primary");
             cache.restore(actor,&sk);rig.compactWeapon=0;
         }
+    }
+    {
+        // The first-person aim pass can change the firing wrist after the script
+        // samples the object. Use the saved relative gun frame at the new yaw.
+        const int wrist=3,main=3+sideBones;
+        rig.supportSide=0;rig.compactWeapon=2;rig.supportForward={1,0,0};rig.supportUp={0,1,0};
+        const auto centre=(pos(wrist)+pos(wrist+7))*.5f+XMVectorSet(.018f,.025f,.039f,0);
+        XMStoreFloat3(&rig.supportPalm,centre-pos(main));
+        check(applyHands(rig,&sk,cache),"initial compact palm frame failed");
+        const auto samplePalm=(pos(wrist)+pos(wrist+7))*.5f;
+        cache.restore(actor,&sk);palette=initial;
+        const auto pivot=pos(main);
+        const auto twist=XMMatrixTranslationFromVector(-pivot)*XMMatrixRotationZ(.24f)*XMMatrixTranslationFromVector(pivot);
+        for(int j=main;j<main+16;++j)XMStoreFloat4x4(&palette[j],affine(palette[j])*twist);
+        const auto outward=XMVectorSet(0,0,-1,0);
+        const auto expected=XMVector3TransformCoord(samplePalm,twist);
+        check(applyHands(rig,&sk,cache) && rig.supportDraw==SupportDraw::Applied,"turned firing wrist did not retain support");
+        check(length3((pos(wrist)+pos(wrist+7))*.5f-expected)<.001f,"second hand lost its gun-local placement on aim");
+        cache.restore(actor,&sk);palette=initial;
+
+        // A support hand near the thigh is over 45 cm from the contact point.
+        // Keep this reachable gun within the measured arm span.
+        const auto initialWrist=pos(wrist);
+        put(wrist-1,-.26f,0,.24f);put(wrist,-.28f,.05f,.02f);
+        const auto lower=pos(wrist)-initialWrist;
+        for(int j=wrist+1;j<wrist+16;++j)
+            XMStoreFloat4x4(&palette[j],affine(palette[j])*XMMatrixTranslationFromVector(lower));
+        const auto goal=XMVectorSet(-.12f,.37f,.42f,1);
+        const auto laidDown=(pos(wrist)+pos(wrist+7))*.5f;
+        check(length3(laidDown-goal)>.45f,"reachable supported grip must reproduce the old palm-distance rejection");
+        XMStoreFloat3(&rig.supportPalm,goal-pos(main)-outward*.019f+XMVectorSet(.012f,0,0,0));
+        check(applyHands(rig,&sk,cache) && rig.supportDraw==SupportDraw::Applied,"reachable weapon rejected based on the old palm position");
+        check(length3((pos(wrist)+pos(wrist+7))*.5f-goal)<.016f && rig.compactError<.001f,"reach solution missed the gun");
+        cache.restore(actor,&sk);palette=initial;
+    }
+    // GTA may replace the active palette for an armed animation. A matching
+    // layout and count preserve joint indices, but a different layout does not.
+    auto replacementPalette=initial;
+    Skeleton replacement{layout,nullptr,nullptr,replacementPalette.data(),n};
+    rig.supportSide=0;rig.compactWeapon=1;rig.supportForward={0,1,0};rig.supportUp={0,0,1};
+    auto replacementGoal=(pos(3)+pos(10))*.5f;
+    XMStoreFloat3(&rig.supportPalm,replacementGoal-pos(3+sideBones));
+    check(applyHands(rig,&replacement,cache) && rig.supportDraw==SupportDraw::Applied,
+          "compact support discarded a live palette with the same joint layout");
+    check(!std::memcmp(initial.data(),palette.data(),sizeof(palette)),"compact support edited the old palette");
+    cache.restore(actor,&replacement);
+    check(!std::memcmp(initial.data(),replacementPalette.data(),sizeof(replacementPalette)),
+          "compact support survived release in the replacement palette");
+    auto* goodLayout=replacement.layout;
+    replacement.layout=nullptr;
+    check(!applyHands(rig,&replacement,cache) && rig.supportDraw==SupportDraw::Skeleton,
+          "compact support accepted a changed skeleton layout");
+    replacement.layout=goodLayout;
+    rig.skeleton=&sk;rig.compactWeapon=0;
+    {
+        // One first-person draw can use the original, another its independent IK
+        // copy. They need the same grip policy against their own primary wrist.
+        const int main=3+sideBones;
+        const auto pivot=pos(main);
+        const auto yaw=XMMatrixTranslationFromVector(-pivot)*XMMatrixRotationZ(.28f)*XMMatrixTranslationFromVector(pivot);
+        auto copyStock=initial;
+        for(int j=main;j<main+16;++j)XMStoreFloat4x4(&copyStock[j],affine(copyStock[j])*yaw);
+        auto copyDraw=copyStock;
+        Skeleton alternate{layout,nullptr,nullptr,copyDraw.data(),n};
+        rig.supportSide=0;rig.compactWeapon=2;rig.supportForward={1,0,0};rig.supportUp={0,1,0};
+        rig.supportShape={.019f,0,.074f};
+        const auto centre=(pos(3)+pos(10))*.5f+XMVectorSet(.018f,.025f,.039f,0);
+        XMStoreFloat3(&rig.supportPalm,centre-pivot);
+        static SavedPalette copyCache;
+        rig.compactPalettes=0;
+        check(applyHands(rig,&sk,cache) && rig.supportDraw==SupportDraw::Applied,"primary compact palette was not prepared");
+        rig.compactPalettes=1;
+        const auto palm=(pos(3)+pos(10))*.5f;
+        check(applyCompactCopy(rig,&alternate,copyCache) && rig.compactPalettes==3,"alternate compact palette was not prepared");
+        const auto otherPalm=(affine(copyDraw[3]).r[3]+affine(copyDraw[10]).r[3])*.5f;
+        check(length3(otherPalm-XMVector3TransformCoord(palm,yaw))<.001f,"alternate rig used the primary rig's old aim");
+        for(int j=main;j<main+16;++j)check(same(copyDraw[j],copyStock[j]),"alternate fit changed the firing hand");
+        auto localCopy=copyStock;
+        for(int j=1;j<n;++j)
+            XMStoreFloat4x4(&localCopy[j],affine(copyStock[j])*XMMatrixInverse(nullptr,affine(copyStock[parents[j]])));
+        const auto localOriginal=localCopy;
+        alternate.local=localCopy.data();
+        static CompactLocalPose localFit;
+        localFit.publish(&alternate,copyCache,parents.data());
+        auto rebuilt=localCopy;
+        for(int j=1;j<n;++j){
+            XMStoreFloat4x4(&rebuilt[j],affine(localCopy[j])*affine(rebuilt[parents[j]]));
+            check(same(rebuilt[j],copyDraw[j]),"animation rebuild discarded supported hand");
+        }
+        localFit.restore(actor,&alternate);
+        check(!std::memcmp(localCopy.data(),localOriginal.data(),sizeof(localCopy)),"release left fitted locals");
+        copyCache.restore(actor,&alternate);
+        cache.restore(actor,&sk);
+        check(!std::memcmp(copyDraw.data(),copyStock.data(),sizeof(copyDraw)) &&
+              !std::memcmp(palette.data(),initial.data(),sizeof(palette)),"release failed to restore both palettes separately");
+        rig.compactWeapon=0;
     }
     rig.supportSide=-1;
     for(unsigned mask:{1u,2u,3u,0u}){
@@ -186,6 +322,14 @@ void testFingerLatches() {
             check(clearance(normal)>=plane+.004f,"finger remained inside a reachable contact plane");
             check(same(palette[wrist],initial[wrist]) && same(palette[mid+5],reference[mid+5]),
                   "finger contact displaced the wrist or an adjacent finger");
+            cache.restore(actor,&sk);
+            rig.fixedPlanes=1u<<id;
+            rig.planes[id].w=plane+dot3(normal,pos(wrist));
+            check(applyHands(rig,&sk,cache),"ped-local flat-contact draw missing");
+            check(clearance(normal)>=plane+.004f,"fixed geometry used the wrong wrist origin");
+            check(!same(palette[mid+2],reference[mid+2]),"contact never articulated the digit");
+            check(same(palette[wrist],initial[wrist]),"finger-only contact displaced the wrist");
+            rig.fixedPlanes=0;
             cache.restore(actor,&sk);
         }
         rig.squeeze[h]=0;rig.surfaceMask=0;
@@ -425,6 +569,39 @@ int main(int argc,char** argv) {
         }
         std::puts("PASS bicycle pedal excursion against handlebar reference with unchanged spine pitch");
         std::puts("PASS extra forward bike lean restrained relative to parked torso; side and rear movement preserved");
+    }
+    {
+        const auto shoulder=XMVectorSet(-.20f,0,1.42f,0);
+        const auto elbow=XMVectorSet(-.39f,.08f,1.22f,0);
+        const auto wrist=XMVectorSet(-.20f,.29f,1.13f,0);
+        const auto hip=XMVectorSet(-.12f,0,.94f,0);
+        const auto knee=XMVectorSet(-.05f,.04f,.48f,0);
+        const auto ankle=XMVectorSet(-.14f,.02f,.08f,0);
+        auto inspect=[](FXMVECTOR root,FXMVECTOR joint,FXMVECTOR tip,XMVECTOR pole){
+            XMMATRIX upper,lower;
+            check(polishBend(root,joint,tip,pole,1,upper,lower),"outlier limb was skipped");
+            const auto bend=XMVector3TransformCoord(joint,upper);
+            check(length3(bend-joint)<.056f && dot3(bend-joint,pole)>0,"limb correction too large or reversed");
+            check(length3(XMVector3TransformCoord(root,upper)-root)<1e-5f &&
+                  length3(XMVector3TransformCoord(tip,lower)-tip)<1e-5f &&
+                  length3(XMVector3TransformCoord(joint,lower)-bend)<1e-5f &&
+                  std::abs(length3(bend-root)-length3(joint-root))<1e-5f &&
+                  std::abs(length3(bend-tip)-length3(joint-tip))<1e-5f,"broken joint chain or moved endpoint");
+            check(!polishBend(root,joint,tip,pole,0,upper,lower),"inactive pose edited");
+        };
+        inspect(shoulder,elbow,wrist,XMVectorSet(0,-.35f,-1,0));
+        inspect(hip,knee,ankle,XMVectorSet(-.15f,1,0,0));
+        const auto bow=XMVectorSet(-.24f,.035f,.48f,0);
+        inspect(hip,bow,ankle,XMVectorSet(0,1,0,0));
+        const auto start=XMVectorSet(-.20f,-.10f,1.34f,0);
+        const auto target=XMVectorSet(-.26f,.26f,1.16f,0);
+        const auto pole=XMVectorSet(0,-.30f,-1,0);
+        XMMATRIX upper,lower;XMVECTOR end;
+        check(bendArm(shoulder,elbow,wrist,start,target,upper,lower,false,end,true,&pole) &&
+              length3(target-end)<1e-5f &&
+              length3(XMVector3TransformCoord(elbow,upper)-XMVector3TransformCoord(elbow,lower))<1e-5f,
+              "mounted bend moved the grasp or disconnected the arm");
+        std::puts("PASS bounded elbow and knee corrections preserve limb lengths and planted endpoints");
     }
     if (argc==3) {
         Bones fittedLocal;

@@ -1,6 +1,54 @@
 # Update log
 
+## 2026-12-11
+
+* Removed the REGEN trainer menu entries while retaining CAS and the separate backend. Updated the embedded trainer validation hash; packaging preserves the installed launcher code and other payloads. Evidence: OFXR-Bridge/build/trainer-no-regen.
+
+## 2026-12-10
+
+* Recorded [compact gun fits across both draw palettes](porting/diagnosing-a-vr-port.md) and the [Stryder's grip and ride layout](porting/vehicle-grips-and-steering.md).
+
+* Recorded the [Cheeky REGEN runtime controls and D3D11/D3D12 shared-eye probe](porting/diagnosing-a-vr-port.md#estimate-the-budget-for-a-foveated-rgb-model).
+
+* Recorded the [trained REGEN stereo replay and wider-context crop comparison](porting/diagnosing-a-vr-port.md#estimate-the-budget-for-a-foveated-rgb-model).
+
+* Recorded the [REGEN stereo crop inference measurements](porting/diagnosing-a-vr-port.md#estimate-the-budget-for-a-foveated-rgb-model).
+
+* Recorded the [scoped SteamVR executable and runtime audit](porting/diagnosing-a-vr-port.md#verify-what-the-executable-patch-supplies).
+
+* Recorded the [GTAVXR executable patch and build provenance audit](porting/diagnosing-a-vr-port.md#verify-what-the-executable-patch-supplies).
+
+* Recorded [bat and nightstick cue routing and the Stun Rod wrist fit](porting/diagnosing-a-vr-port.md#verify-physical-melee-audio).
+
+* Recorded the [live 20-entry melee audio audit and swing threshold](porting/diagnosing-a-vr-port.md).
+
+* Recorded the armed melee cue and haptics routing in the [combat replay guide](porting/diagnosing-a-vr-port.md).
+
+* Recorded [switcher recovery from a cached game-executable path](porting/diagnosing-a-vr-port.md).
+
+## 2026-12-09
+
+* Added the armed-player replay for [Cross/A jump, crouch and menus](porting/vehicle-grips-and-steering.md).
+
+* Recorded [headset corroboration of controller-position turns](porting/diagnosing-a-vr-port.md#separate-head-turns-from-walking-direction).
+
+* Recorded the [walking gaze regression and sustained-glance replay](porting/diagnosing-a-vr-port.md#looking-down-and-recovering-forward-travel).
+
+* Recorded the [motorcycle arm twist follow-up](porting/seated-body-ik.md#motorcycle-arm-twist-with-a-solid-grasp).
+
+* Documented [forward realignment and bounded on-foot pose corrections](porting/diagnosing-a-vr-port.md#looking-down-and-recovering-forward-travel).
+
+* Documented the [driver brake and right-hand aim regression replay](porting/vehicle-grips-and-steering.md#brake-input-and-right-hand-aim).
+
 ## 2026-12-08
+
+* Added the [pre-shot trigger pull and progressive L2 braking](porting/vehicle-grips-and-steering.md#optional-sense-haptics) handoff.
+
+* Recorded the [optional Sense adapter and OpenXR handoff](porting/vehicle-grips-and-steering.md#optional-sense-haptics).
+
+* Added the standing-turn regression and the difference between controller positions and wrist orientations to the [on-foot heading check](porting/diagnosing-a-vr-port.md#separate-head-turns-from-walking-direction).
+
+* Recorded the [bedroom head, hip and walking replay](porting/diagnosing-a-vr-port.md#separate-head-turns-from-walking-direction).
 
 * Recorded [DriveV handling verification and its relationship to the seated VR stabiliser](porting/vehicle-grips-and-steering.md#distinguish-handling-changes-from-headset-motion).
 

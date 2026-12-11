@@ -152,7 +152,8 @@ XMMATRIX fitSegment(FXMVECTOR from,FXMVECTOR to,FXMVECTOR start,FXMVECTOR end){
 
 // Solve the two arm segments with either endpoint anchored.
 bool bendArm(FXMVECTOR shoulder,FXMVECTOR elbow,FXMVECTOR wrist,XMVECTOR start,
-             XMVECTOR target,XMMATRIX& upperChange,XMMATRIX& lowerChange,bool keepWrist,XMVECTOR& end,bool fitBoth=false) {
+             XMVECTOR target,XMMATRIX& upperChange,XMMATRIX& lowerChange,bool keepWrist,XMVECTOR& end,bool fitBoth=false,
+             const XMVECTOR* ridingPole=nullptr) {
     float upper=length3(elbow-shoulder), lower=length3(wrist-elbow), reach=length3(target-start);
     if (!(upper>.05f && upper<.75f && lower>.05f && lower<.75f && reach>.001f)) return false;
     auto axis=(target-start)/reach;
@@ -168,8 +169,27 @@ bool bendArm(FXMVECTOR shoulder,FXMVECTOR elbow,FXMVECTOR wrist,XMVECTOR start,
     end=start+axis*d;
     auto oldAxis=XMVector3Normalize(wrist-shoulder);
     auto pole=elbow-shoulder-oldAxis*dot3(elbow-shoulder,oldAxis);
+    if(ridingPole){
+        // Carry the native bend with the change in reach. Merely projecting it
+        // onto the new plane can turn it sideways when the reach swings across it.
+        auto carry=moveSegment(XMVectorZero(),oldAxis,XMVectorZero(),axis);
+        pole=XMVector3TransformNormal(pole,carry);
+    }
     pole-=axis*dot3(pole,axis);
-    pole=length3(pole)>1e-5f ? XMVector3Normalize(pole) : perpendicular(axis);
+    const float poleLength=length3(pole);
+    pole=poleLength>1e-5f ? pole/poleLength : perpendicular(axis);
+    if(ridingPole){
+        const auto wanted=*ridingPole-axis*dot3(*ridingPole,axis);
+        if(length3(wanted)>.15f){
+            const auto neutral=XMVector3Normalize(wanted);
+            const float alignment=dot3(pole,neutral);
+            // Preserve a sound native pose. Pull inverted or sideways bends
+            // toward the bike's down/back plane before applying the grasp.
+            const float amount=poleLength<.015f ? 1.f : std::clamp((.30f-alignment)*.85f,0.f,1.f);
+            const auto blended=XMVectorLerp(pole,neutral,amount);
+            if(length3(blended)>.1f)pole=XMVector3Normalize(blended);
+        }
+    }
     float along=(upper*upper-lower*lower+d*d)/(2*d);
     auto bend=start+axis*along+pole*std::sqrt(std::max(0.f,upper*upper-along*along));
     upperChange=moveSegment(shoulder,elbow,start,bend);
@@ -182,7 +202,8 @@ bool fitHeldArm(const Binding& b, const Skeleton& live, int arm, XMMATRIX* chang
     auto shoulder=point(arm), elbow=point(arm+1), wrist=point(arm+2);
     auto start=affine(b.targets[arm]).r[3];
     XMVECTOR end;
-    return bendArm(shoulder,elbow,wrist,start,wrist,change[arm],change[arm+1],true,end);
+    const auto preferred=XMVectorSet(0,-.30f,-1,0);
+    return bendArm(shoulder,elbow,wrist,start,wrist,change[arm],change[arm+1],true,end,false,&preferred);
 }
 
 #include "bike_fingers_105.inl"
@@ -245,11 +266,81 @@ bool apply(Binding& b, Skeleton* live, SavedPalette& out,bool deferArms=false) {
     return true;
 }
 
+// Some animation passes rebuild the global palette from the local pose. Keep
+// the compact grip in both representations until the next native update.
+struct CompactLocalPose {
+    Skeleton* skeleton=nullptr;
+    Matrix* local=nullptr;
+    void* layout=nullptr;
+    void* owner=nullptr;
+    int count=0;
+    std::array<Matrix,maxBones> before{},after{};
+    std::array<bool,maxBones> changed{};
+    void publish(Skeleton* live,const SavedPalette& globals,const short* parents){
+        if(!live || !live->local || !parents || globals.skeleton!=live || !globals.ped)return;
+        owner=globals.ped;skeleton=live;local=live->local;layout=live->layout;count=live->count;
+        for(int i=0;i<count;++i){
+            changed[i]=false;
+            const int parent=parents[i];
+            if(!globals.changed[i] || parent<0 || parent>=i)continue;
+            const auto basis=affine(live->global[parent]);
+            if(std::abs(XMVectorGetX(XMMatrixDeterminant(basis)))<1e-6f)continue;
+            Matrix next;
+            XMStoreFloat4x4(&next,affine(live->global[i])*XMMatrixInverse(nullptr,basis));
+            if(!spatiallyFinite(next))continue;
+            for(int r=0;r<4;++r)next.m[r][3]=local[i].m[r][3];
+            before[i]=local[i];after[i]=next;local[i]=next;changed[i]=true;
+        }
+    }
+    void restore(void* ped,Skeleton* live){
+        if(owner!=ped)return;
+        if(live && live==skeleton && live->layout==layout && live->local==local && live->count==count){
+            for(int i=0;i<count;++i)
+                if(changed[i] && !std::memcmp(local+i,&after[i],sizeof(Matrix)))local[i]=before[i];
+        }
+        owner=nullptr;
+    }
+};
+CompactLocalPose compactPrimaryLocal,compactAlternateLocal;
+SavedPalette compactCopySaved;
+bool compactCopyLayoutVerified=false;
+
+Skeleton* compactCopy(void* ped,Skeleton* live){
+    if(!compactCopyLayoutVerified || !live)return nullptr;
+    auto* copy=field<Skeleton*>(ped,0x1088);
+    return copy && copy!=live && copy->layout==live->layout && copy->count==live->count &&
+           copy->global && copy->global!=live->global ? copy : nullptr;
+}
+
+bool applyCompactCopy(HandRig& rig,Skeleton* copy,SavedPalette& palette){
+    if(!copy || !rig.foot || !rig.compactWeapon || rig.supportSide<0)return false;
+    // The first-person draw can skin from the IK copy made during the original
+    // update. Solve against its own firing wrist and restore that palette apart.
+    HandRig copyRig=rig;
+    copyRig.compactDraw=0;
+    if(!applyHands(copyRig,copy,palette) || !copyRig.compactDraw)return false;
+    rig.compactPalettes|=2;
+    if(!(rig.compactPalettes&1)){
+        rig.compactDraw=copyRig.compactDraw;
+        rig.compactError=copyRig.compactError;
+        rig.compactIntrusions=copyRig.compactIntrusions;
+        rig.compactLinks=copyRig.compactLinks;
+        rig.supportDraw=copyRig.supportDraw;
+    }
+    return true;
+}
+
 uintptr_t afterMountedPose(void* ped,unsigned char pass) {
     if (restorePed.load(std::memory_order_acquire)==ped) {
         Guard lock;
         if(restorePed.load(std::memory_order_relaxed)==ped){
             auto* live=primary(ped);
+            compactPrimaryLocal.restore(ped,live);
+            if(compactCopySaved.ped==ped){
+                auto* copy=compactCopy(ped,live);
+                compactAlternateLocal.restore(ped,copy);
+                compactCopySaved.restore(ped,copy);
+            }
             handSaved.restore(ped,live);
             saved.restore(ped,live);
             restorePed.store(nullptr,std::memory_order_release);
@@ -265,7 +356,10 @@ uintptr_t afterMountedPose(void* ped,unsigned char pass) {
         bool combined=useBody && useHands && hands.skeleton==binding.skeleton && hands.bike==binding.bike;
         bool changed=useBody && apply(binding,live,saved,combined);
         if(useHands){
+            const bool compact=hands.foot && hands.compactWeapon && hands.supportSide>=0;
+            if(compact){hands.compactPalettes=0;hands.compactDraw=0;}
             if(applyHands(hands,live,handSaved,combined && changed ? &binding : nullptr)){
+                if(compact && hands.compactDraw)hands.compactPalettes|=1;
                 if(combined && changed){
                     for(int h=0;h<2;++h){
                         const auto& m=live->global[hands.joint[h*sideBones]];
@@ -279,6 +373,23 @@ uintptr_t afterMountedPose(void* ped,unsigned char pass) {
                     saved.restore(ped,live);
                     changed=apply(binding,live,saved);
                 }
+            }
+            if(hands.foot && hands.fixedPlanes && hands.supportSide<0 && !hands.restoreTrackedWrists && handSaved.ped==ped){
+                const auto parents=field<const short*>(hands.layout,0x38);
+                compactPrimaryLocal.publish(live,handSaved,parents);
+                if(auto copy=compactCopy(ped,live)){
+                    HandRig copyRig=hands;
+                    if(applyHands(copyRig,copy,compactCopySaved) && copy->local!=live->local)
+                        compactAlternateLocal.publish(copy,compactCopySaved,parents);
+                }
+            }
+            if(compact){
+                auto* copy=compactCopy(ped,live);
+                if(applyCompactCopy(hands,copy,compactCopySaved))changed=true;
+                const auto parents=field<const short*>(hands.layout,0x38);
+                if(hands.compactPalettes&1)compactPrimaryLocal.publish(live,handSaved,parents);
+                if((hands.compactPalettes&2) && copy->local!=live->local)
+                    compactAlternateLocal.publish(copy,compactCopySaved,parents);
             }
         }
         if (changed) restorePed.store(ped,std::memory_order_release);
@@ -330,6 +441,9 @@ bool install(void* ped) {
     auto* previous=InterlockedCompareExchangePointer(table+90,reinterpret_cast<void*>(&afterMountedPose),stock);
     VirtualProtect(table+90,sizeof(void*),protection,&unused);
     if (previous!=stock) original=nullptr;
+    // The resolver's load distinguishes this verified layout from other builds.
+    constexpr unsigned char resolverLoad[]={0x48,0x8b,0x83,0x88,0x10,0x00,0x00,0x48,0x85,0xc0};
+    compactCopyLayoutVerified=previous==stock && !std::memcmp(image+0x6ae8a4,resolverLoad,sizeof(resolverLoad));
     return previous==stock;
 }
 int64_t beginMounted(void* ped,void* bike,int count,const int* joints) {
@@ -345,7 +459,7 @@ int64_t beginMounted(void* ped,void* bike,int count,const int* joints) {
     // restore its saved matrices through the replacement actor's pointers.
     if (saved.ped && saved.ped!=ped) {
         saved.ped=nullptr;
-        if (!handSaved.ped) restorePed.store(nullptr,std::memory_order_release);
+        if (!handSaved.ped && !compactCopySaved.ped) restorePed.store(nullptr,std::memory_order_release);
     }
     binding=next;
     activePed.store(ped,std::memory_order_release);
@@ -412,9 +526,10 @@ static int64_t beginHandRig(void* ped,void* bike,const int* indices,bool foot){
     HandRig next;next.foot=foot;next.count=live->count;
     if(!handLayout(next,indices,field<const short*>(live->layout,0x38)))return -1;
     next.ped=ped;next.bike=bike;next.skeleton=live;next.layout=live->layout;
+    if(compactCopySaved.ped && compactCopySaved.ped!=ped)compactCopySaved.ped=nullptr;
     if(handSaved.ped && handSaved.ped!=ped){
         handSaved.ped=nullptr;
-        if(!saved.ped)restorePed.store(nullptr,std::memory_order_release);
+        if(!saved.ped && !compactCopySaved.ped)restorePed.store(nullptr,std::memory_order_release);
     }
     next.token=++generation;hands=next;handPed.store(ped,std::memory_order_release);
     return next.token;
@@ -425,35 +540,107 @@ extern "C" __declspec(dllexport) int64_t BikeHandsBegin105(void* ped,void* bike,
 extern "C" __declspec(dllexport) int64_t FootHandsBegin105(void* ped,const int* indices){
     return beginHandRig(ped,nullptr,indices,true);
 }
+extern "C" __declspec(dllexport) int FootTrackedWrists105(uint64_t token,unsigned mask,const Matrix* wrists){
+    Guard lock;
+    if(!token || hands.token!=token || !hands.foot || !wrists)return 0;
+    hands.restoreTrackedWrists=true;
+    hands.tick=GetTickCount64();
+    hands.wristMask=0;
+    for(unsigned h=0;h<2;++h){
+        const unsigned bit=1u<<h;
+        if(!(mask&bit) || !spatiallyFinite(wrists[h]))continue;
+        const auto frame=affine(wrists[h]);
+        const float determinant=XMVectorGetX(XMMatrixDeterminant(frame));
+        if(!(std::abs(determinant)>.9f && std::abs(determinant)<1.1f && length3(frame.r[3])<2.5f))continue;
+        hands.wristTargets[h]=wrists[h];hands.wristMask|=bit;
+    }
+    hands.wristOrientationMask=(mask>>4)&hands.wristMask;
+    return 1;
+}
+extern "C" __declspec(dllexport) void FootPoseLegs105(uint64_t token,const int* joints){
+    Guard lock;
+    if(!token || hands.token!=token || !hands.foot || !joints)return;
+    auto parents=field<const short*>(hands.layout,0x38);
+    auto descends=[&](int child,int ancestor){
+        while(child>ancestor)child=parents[child];
+        return child==ancestor;
+    };
+    for(int h=0;h<2;++h){
+        const int thigh=joints[3*h],calf=joints[3*h+1],ankle=joints[3*h+2];
+        if(thigh<=0 || calf<=thigh || ankle<=calf || ankle>=hands.count ||
+           hands.group[thigh]!=-1 || hands.group[calf]!=-1 || hands.group[ankle]!=-1 ||
+           !descends(calf,thigh) || !descends(ankle,calf))continue;
+        const int slot=handBones+2*h;
+        hands.legs[h]={thigh,calf,ankle};
+        hands.group[thigh]=static_cast<signed char>(slot);
+        for(int i=thigh+1;i<hands.count;++i){
+            if(hands.group[i]!=-1 || parents[i]<thigh || i==ankle)continue;
+            const int parent=hands.group[parents[i]];
+            if(parent==slot || parent==slot+1)hands.group[i]=static_cast<signed char>(i==calf ? slot+1 : parent);
+        }
+    }
+}
+extern "C" __declspec(dllexport) void FootPosePolish105(uint64_t token,unsigned tracked,int idle){
+    Guard lock;
+    if(!token || hands.token!=token || !hands.foot)return;
+    hands.trackedFootHands=tracked&3;
+    hands.idleLegs=idle!=0;
+}
 static int setWeaponSupport(uint64_t token,int side,const XMFLOAT3* vectors,int compact){
     Guard lock;
     if(!token || hands.token!=token || !hands.foot || side<0 || side>1 || !vectors)return 0;
     auto offset=XMLoadFloat3(vectors),along=XMLoadFloat3(vectors+1),up=XMLoadFloat3(vectors+2);
     if(!(length3(offset)<.45f && length3(along)>.98f && length3(along)<1.02f &&
          length3(up)>.98f && length3(up)<1.02f && std::abs(dot3(up,along))<.025f))return 0;
-    if(hands.compactWeapon!=compact || hands.supportSide!=side)hands.compactDraw=0;
+    if(compact){
+        const auto& s=vectors[3];
+        if(!(s.x>.008f && s.x<.050f &&
+             (compact==1 ? s.y>.018f && s.y<.060f : s.z>.030f && s.z<.160f)))return 0;
+        hands.supportShape=s;
+    }
+    if(hands.compactWeapon!=compact || hands.supportSide!=side){
+        hands.compactDraw=0;
+        hands.compactPalettes=0;
+        hands.supportDraw=SupportDraw::Awaiting;
+    }
     hands.compactWeapon=compact;hands.supportSide=side;hands.supportPalm=vectors[0];hands.supportForward=vectors[1];hands.supportUp=vectors[2];
     hands.tick=GetTickCount64();return 1;
 }
 extern "C" __declspec(dllexport) int FootWeaponSupport105(uint64_t token,int side,const XMFLOAT3* vectors){
     return setWeaponSupport(token,side,vectors,0);
 }
-extern "C" __declspec(dllexport) int FootCompactWeapon105(uint64_t token,int side,int pistol,const XMFLOAT3* vectors){
-    return setWeaponSupport(token,side,vectors,pistol?1:2);
+extern "C" __declspec(dllexport) int FootCompactWeapon105(uint64_t token,int side,int style,const XMFLOAT3* vectors){
+    return setWeaponSupport(token,side,vectors,style==2?3:style==1?1:2);
 }
 extern "C" __declspec(dllexport) float FootCompactDrawError105(uint64_t token){
     Guard lock;
     if(!token || token!=hands.token || !hands.compactDraw || GetTickCount64()-hands.compactDraw>120)return -1.f;
     return hands.compactError;
 }
+extern "C" __declspec(dllexport) int FootCompactDrawState105(uint64_t token){
+    Guard lock;
+    return token && token==hands.token ? static_cast<int>(hands.supportDraw) : -1;
+}
+extern "C" __declspec(dllexport) int FootCompactDrawLinks105(uint64_t token){
+    Guard lock;
+    if(!token || token!=hands.token || !hands.compactDraw || GetTickCount64()-hands.compactDraw>120)return -1;
+    return static_cast<int>((hands.compactIntrusions<<8)|hands.compactLinks);
+}
+extern "C" __declspec(dllexport) int FootCompactDrawPalettes105(uint64_t token){
+    Guard lock;
+    if(!token || token!=hands.token || !hands.compactDraw || GetTickCount64()-hands.compactDraw>120)return 0;
+    return static_cast<int>(hands.compactPalettes);
+}
 extern "C" __declspec(dllexport) int FootHandsSurfaces105(uint64_t token,unsigned mask,const XMFLOAT4* planes){
     Guard lock;
     if(!token || hands.token!=token || !hands.foot || !planes)return 0;
-    hands.surfaceMask=0;
+    hands.surfaceMask=hands.fixedPlanes=0;
     for(unsigned i=0;i<10;i++)if(mask&(1u<<i)){
         const auto& p=planes[i];
         const float n=p.x*p.x+p.y*p.y+p.z*p.z;
-        if(n>.98f && n<1.02f && std::abs(p.w)<.45f){
+        const bool fixed=(mask&(1u<<(16+i)))!=0;
+        if(n>.98f && n<1.02f && std::abs(p.w)<(fixed?3.f:.45f)){
+            if(fixed)hands.fixedPlanes|=1u<<i;
             hands.planes[i]=p;hands.surfaceMask|=1u<<i;
         }
     }
@@ -478,6 +665,12 @@ extern "C" __declspec(dllexport) void BikeHandsBindSpine105(uint64_t token,int s
     hands.group[spine]=-2;
     for(int i=spine+1;i<hands.count;++i)
         if(hands.group[i]==-1 && parents[i]>=0 && hands.group[parents[i]]==-2)hands.group[i]=-2;
+}
+extern "C" __declspec(dllexport) unsigned BikeHandsArmSample105(uint64_t token,float* sample){
+    Guard lock;
+    if(!token || token!=hands.token || !sample || GetTickCount64()-hands.measuredAt>120)return 0;
+    for(int h=0;h<2;++h){sample[2*h]=hands.heldBend[h];sample[2*h+1]=hands.heldFlare[h];}
+    return hands.measuredMask;
 }
 extern "C" __declspec(dllexport) float BikeHandsParkedPitch105(uint64_t token){
     Guard lock;
