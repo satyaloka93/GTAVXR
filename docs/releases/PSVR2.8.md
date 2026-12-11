@@ -2,7 +2,22 @@
 
 For GTA V Legacy Story Mode on Windows with PSVR2 Sense or Quest Touch through OpenXR.
 
-## Install or upgrade
+### Which download should I use?
+
+Close GTA and GTAVXR Suite first. Both switchers install the same PSVR2.8 launcher and can restore official upstream 1.0.5.
+
+- **[Standalone Windows setup EXE](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-PSVR2.8-Setup.exe)** is the easiest choice for most players. Double-click it. Choose **1** to install or update, **2** to restore upstream, **3** to check the active launcher, or **4** to pick a different launcher. It carries its own patch.
+- **[Portable PowerShell switcher](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/Switch-GTAVXR.ps1)** is for existing switcher users or anyone who wants a script they can inspect or automate. Replace the old `Switch-GTAVXR.ps1` beside your `Switch-GTAVXR.bat` and run the BAT as usual. The updated script also runs on its own and works with missing or mismatched delta and manifest files. To install directly from Windows PowerShell in the download folder:
+  ```powershell
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Switch-GTAVXR.ps1" -Mode Install
+  ```
+  Use `-Mode Status` to check the build or `-Mode Upstream` to switch back. Add `-Launcher "D:\VR\GTAVXR.exe"` to target a particular installation.
+- **[Original full ZIP](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-1.0.5-PSVR2.8.zip)** includes the optional Sense haptics helper, DriveV importer and graphics tools. Extract it to access those extras. For the hardened installer, use either standalone download above.
+- **[Installer source and build inputs](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-PSVR2.8-Setup-Source.zip)** includes the C# wrapper, PowerShell scripts, patch, manifest and Windows build instructions.
+
+After switching, open the exact **GTAVXR.exe** path printed with the verified build. The fork runs through that launcher. A disabled PSVR2 release ZIP under **Mods** can stay disabled.
+
+## Install or upgrade using the original ZIP
 
 1. Close GTA and GTAVXR Suite. Extract the entire ZIP into a folder you can keep.
 2. Double-click **Install-GTAVXR.bat**. The installer recognizes the official 1.0.5 launcher and public PSVR2.1 through PSVR2.7. It checks the launcher next to the installer, the saved selection, the standard Suite location, and the usual PSVR2 desktop shortcut. Check the launcher path printed in the console.

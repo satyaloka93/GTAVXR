@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([ValidateSet('Menu','Install','Port','Upstream','Status')][string]$Mode='Menu', [string]$Launcher, [string]$UpstreamSource)
+param([ValidateSet('Menu','Install','Port','Upstream','Status')][string]$Mode='Menu', [string]$Launcher, [string]$UpstreamSource, [switch]$ChooseLauncher)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -26,11 +26,12 @@ function Pick-Launcher {
         if($target){$candidates += $target}
     }
     foreach ($candidate in $candidates) {
+        if ($ChooseLauncher) { break }
         if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and (Read-Mode $candidate -SkipUnrecognized)) {
             return $candidate
         }
     }
-    if ($Mode -eq 'Install' -and !(Test-Path -LiteralPath $installedLauncher)) {
+    if (!$ChooseLauncher -and $Mode -eq 'Install' -and !(Test-Path -LiteralPath $installedLauncher)) {
         Write-Host '1. Select an existing portable GTAVXR.exe'
         Write-Host "2. Install a new launcher at $installedLauncher"
         switch (Read-Host 'Choose 1 or 2'){
@@ -118,8 +119,6 @@ function Save-Upstream([string]$ActiveMode) {
 }
 
 function Build-Port([string]$Source, [string]$Output) {
-    $delta = Join-Path $PSScriptRoot 'GTAVXR-PSVR2.delta'
-    Require-Hash $delta $release.delta
     if (!('GtavxrDeltaDecoder' -as [type])) {
         Add-Type @'
 using System.Runtime.InteropServices;
@@ -129,16 +128,33 @@ public class GtavxrDeltaDecoder {
 }
 '@
     }
-    if (![GtavxrDeltaDecoder]::ApplyDeltaW(0,$Source,$delta,$Output)) {
-        throw (New-Object ComponentModel.Win32Exception)
+    $recovered = $null
+    try {
+        if ($embeddedPatch) {
+            $recovered = [IO.Path]::GetTempFileName()
+            [IO.File]::WriteAllBytes($recovered,[Convert]::FromBase64String($embeddedPatch))
+            $delta = $recovered
+        } else {
+            $delta = Join-Path $PSScriptRoot 'GTAVXR-PSVR2.delta'
+        }
+        Require-Hash $delta $release.delta
+        if (![GtavxrDeltaDecoder]::ApplyDeltaW(0,$Source,$delta,$Output)) {
+            throw (New-Object ComponentModel.Win32Exception)
+        }
+        Require-Hash $Output $release.port
+    } finally {
+        if ($recovered) { [IO.File]::Delete($recovered) }
     }
-    Require-Hash $Output $release.port
 }
 
 $developmentHash = '11B04AB4FAEAFD1B173065770C6F254A0B3FFE4F7DCC69EBFA0803405516B13E'
 $selection = Join-Path $PSScriptRoot 'launcher-path.local.txt'
 $installedLauncher = Join-Path $env:LOCALAPPDATA 'Programs\GTAVXR\GTAVXR.exe'
-$release = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'release.json') | ConvertFrom-Json
+# New-PortableSwitcher embeds the matching release identity and patch in distributed scripts.
+$embeddedPatch = $null
+$embeddedManifest = $null
+if ($embeddedManifest) { $release = $embeddedManifest | ConvertFrom-Json }
+else { $release = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'release.json') | ConvertFrom-Json }
 if (!$Launcher) { $Launcher = Pick-Launcher }
 $fresh = $Mode -eq 'Install' -and !(Test-Path -LiteralPath $Launcher)
 if ($fresh) {
@@ -165,14 +181,23 @@ if ($Mode -eq 'Menu') {
         default { throw 'Unknown choice.' }
     }
 }
-if ($Mode -eq 'Status') { return }
+function Show-Result {
+    $verified = Read-Mode
+    $label = if ($verified -eq 'Port') { $release.release } else { $verified }
+    Write-Host "Verified launcher build: $label"
+    Write-Host "Open this file to play: $Launcher"
+    if ($verified -eq 'Port') {
+        Write-Host 'The PSVR2 changes load with this launcher. If the release ZIP appears as a disabled item in Mods, leave that item disabled.'
+    }
+}
+if ($Mode -eq 'Status') { Show-Result; return }
 $folder = Split-Path -Parent $Launcher
 $backup = Join-Path $folder 'GTAVXR.upstream-1.0.5.exe.bak'
 $lockPath = Join-Path $folder '.gtavxr-switch.lock'
 $lock = [IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
 try {
     if (!$fresh -or (Test-Path -LiteralPath $Launcher)) { $fresh=$false; $current=Read-Mode }
-    if ($current -eq $Mode) { Write-Host "Already using $Mode."; return }
+    if ($current -eq $Mode) { Show-Result; return }
     $temp = Join-Path $folder ('.gtavxr-switch-' + [guid]::NewGuid().ToString('N') + '.tmp')
     try {
         Save-Upstream $current
@@ -191,7 +216,7 @@ try {
         if ($fresh) {
             [IO.File]::Move($temp,$Launcher)
             Require-Hash $Launcher $expected
-            Write-Host "Installed. Open $Launcher to set up GTA V Legacy Story Mode."
+            Show-Result
             return
         }
         if ((Read-Mode) -ne $current) { throw 'The launcher changed while switching.' }
@@ -200,6 +225,6 @@ try {
         [IO.File]::Replace($temp,$Launcher,$previous)
         Require-Hash $Launcher $expected
         [IO.File]::Delete($previous)
-        Write-Host "$Mode is active. Open your usual GTAVXR shortcut to play."
+        Show-Result
     } finally { [IO.File]::Delete($temp) }
 } finally { $lock.Dispose() }
