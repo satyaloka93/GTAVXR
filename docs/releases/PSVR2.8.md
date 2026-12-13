@@ -12,12 +12,13 @@ Close GTA and GTAVXR Suite first. Both switchers install the same PSVR2.8 launch
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\Switch-GTAVXR.ps1" -Mode Install
   ```
   Use `-Mode Status` to check the build or `-Mode Upstream` to switch back. Add `-Launcher "D:\VR\GTAVXR.exe"` to target a particular installation.
-- **[Original full ZIP](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-1.0.5-PSVR2.8.zip)** includes the optional Sense haptics helper, DriveV importer and graphics tools. Extract it to access those extras. For the hardened installer, use either standalone download above.
-- **[Installer source and build inputs](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-PSVR2.8-Setup-Source.zip)** includes the C# wrapper, PowerShell scripts, patch, manifest and Windows build instructions.
+- **[Full ZIP](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-1.0.5-PSVR2.8.zip)** includes the optional Sense haptics helper, DriveV importer, MVGA installer and Cheeky DLL. Extract it to access those extras. For the hardened installer, use either standalone download above.
+- **[Optional MVGA installer](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-MVGA-Setup.exe)** sets up Make Visuals Great Again 2.65 after PSVR2.8 is installed. If you already have PSVR2.8, this is the only new EXE you need. [MVGA installer source](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-MVGA-Setup-Source.zip)
+- **[Launcher installer source and build inputs](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-PSVR2.8-Setup-Source.zip)** includes the C# wrapper, PowerShell scripts, patch, manifest and Windows build instructions.
 
 After switching, open the exact **GTAVXR.exe** path printed with the verified build. The fork runs through that launcher. A disabled PSVR2 release ZIP under **Mods** can stay disabled.
 
-## Install or upgrade using the original ZIP
+## Install or upgrade using the full ZIP
 
 1. Close GTA and GTAVXR Suite. Extract the entire ZIP into a folder you can keep.
 2. Double-click **Install-GTAVXR.bat**. The installer recognizes the official 1.0.5 launcher and public PSVR2.1 through PSVR2.7. It checks the launcher next to the installer, the saved selection, the standard Suite location, and the usual PSVR2 desktop shortcut. Check the launcher path printed in the console.
@@ -49,4 +50,15 @@ Switch-GTAVXR.bat -Mode Upstream -Launcher "D:\VR\GTAVXR.exe"
 
 For DriveV, use **Mods → Add mod** and select the included **optional\DriveV-7.5-GTAVXR.zip** as a ZIP. Enable DriveV under your profile’s Mods. The small import file fetches the original 7.5 archive and checks its hash. For offline import, select the original **6b9a30-DriveV 7.5.zip** instead. Existing DriveV profiles can keep their current selection.
 
-The package also carries the previous release’s optional Cheeky OpenXR DLL and MVGA lighting tools. Neither is required for movement or hand tracking. Attribution and license files are included.
+The full ZIP also includes the optional Cheeky OpenXR DLL. Movement and hand tracking work without these extras.
+
+### Optional MVGA lighting
+
+**Already using MVGA?** Setup reuses your existing native card. Otherwise, bring your own **Make Visuals Great Again - v2.65.zip**. The author requires permission to redistribute the mod. We could not verify a working author download, so the installer does not bundle or fetch the archive. You can skip MVGA entirely.
+
+1. Switch to PSVR2.8, open Suite once to set up a profile, then close GTA and Suite.
+2. Run **[GTAVXR-MVGA-Setup.exe](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-MVGA-Setup.exe)** or the identical copy in **optional/MVGA** inside the updated full ZIP. This replaces the old CMD workflow. If prompted, select **GTAVXR.exe** from your usual shortcut's **Properties → Target**.
+3. Confirm the detected Suite library and GTA V Legacy folder. Choose your profile. If the original ZIP is not detected, click **Browse** or drop the whole ZIP onto the installer EXE. Keep it zipped. Do not select the inner OIV or the GTAVXR ZIP.
+4. Click **Install and enable**, wait for confirmation, then open **Play → your profile → Mods** to verify **Make Visuals Great Again** is enabled.
+
+The library, launcher, game and ZIP can be on different local drives. Setup enables the card for the selected profile. The VR lighting applies to all profiles already using MVGA. **Restore lighting** returns to original MVGA lighting without disabling the card. To disable MVGA for one profile, clear its card in **Mods**. No OpenIV or game archive edits are required.

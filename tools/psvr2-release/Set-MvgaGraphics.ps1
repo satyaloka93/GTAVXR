@@ -1,9 +1,27 @@
 # Prepare an optional local MVGA overlay using the player's imported mod and installed GTA Legacy update.
 [CmdletBinding()]
-param([string]$Launcher,[string]$DataRoot="$env:LOCALAPPDATA\GTAVXR\Suite",[switch]$Disable,[switch]$UsePrepared)
+param([string]$Launcher,[string]$DataRoot,[switch]$Disable,[switch]$UsePrepared)
 $ErrorActionPreference='Stop'
+if(!$DataRoot){
+    $base=Join-Path $env:LOCALAPPDATA 'GTAVXR'
+    $location=Join-Path $base 'suite-location.json'
+    $DataRoot=Join-Path $base 'Suite'
+    if(Test-Path -LiteralPath $location -PathType Leaf){
+        $record=Get-Content -Raw -Encoding UTF8 -LiteralPath $location|ConvertFrom-Json
+        if($record.schema -ne 'gtavxr-suite-data-location-v1' -or ![IO.Path]::IsPathRooted($record.path)){
+            throw 'Invalid Suite library location. Select the active data folder in Suite first.'
+        }
+        $DataRoot=$record.path
+    }
+}
+if(!(Test-Path -LiteralPath (Join-Path $DataRoot 'settings.json') -PathType Leaf)){
+    throw "Suite library unavailable at $DataRoot. Check your library drive or open GTAVXR first."
+}
 $index=Join-Path $DataRoot 'mvga-graphics-v1.json'
 if ($Disable) { if(Test-Path -LiteralPath $index){[IO.File]::Delete($index)}; return }
+if(!(Test-Path -LiteralPath (Join-Path $DataRoot 'mods\mvga-2-65-vr.json') -PathType Leaf)){
+    throw 'Run GTAVXR-MVGA-Setup.exe or use Mods > Add mod to import the original MVGA 2.65 ZIP in Suite first.'
+}
 if (!$Launcher) {
     Add-Type -AssemblyName System.Windows.Forms
     $picker=New-Object Windows.Forms.OpenFileDialog

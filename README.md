@@ -14,6 +14,8 @@ Use the Windows switcher to try the driving update on PSVR2 Sense or Quest 3 wit
 
 PSVR2.8 adds body-relative walking and standing turns, compact weapon poses, manual reload feedback, optional Sense trigger effects, and an automatic installer. [Changes and setup](docs/releases/PSVR2.8.md)
 
+PSVR2.8 includes an optional [MVGA installer](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-MVGA-Setup.exe). It finds moved libraries and imports the original 2.65 ZIP or reuses an existing card. [Setup and restore instructions](tools/psvr2-release/MVGA-README.md)
+
 PSVR2.7 adds an optional DriveV 7.5 Legacy handling import for cars and bikes. [DriveV setup and rollback](docs/releases/PSVR2.7.md)
 
 PSVR2.6 adds physical contact feedback, scoped aiming stabilization, D-pad fixes, per-eye sharpening and optional MVGA lighting. [Changes and instructions](docs/releases/PSVR2.6.md)
