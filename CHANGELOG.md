@@ -2,6 +2,9 @@
 
 ## 1.0.5-psvr2.9
 
+- **Sniper scope** — added stronger smoothing at higher zoom, centered the view, reduced the leftward shift on entry and fixed intermittent flicker and tearing during movement.
+- **Manual reloads** — improved VR hand detection, animation timing and stuck interaction highlights for the sniper rifle, MG, Combat MG and Combat MG Mk II. Launcher reload changes remain experimental.
+- **Passenger controls and movement** — corrected stalled input after reloads and character changes in Marriage Counseling, improved control restoration on foot and reduced drift during body-relative walking.
 - Added VisualV 1.0.630 Original textures import from the GTAVXR ZIP or original OIV. Updated standalone switchers and both optional graphics installers.
 - Improved Story Mode character selection, scripted animation tracking, passenger transitions, camera zoom, input recovery and VR presentation. Added 30-second driving diagnostics. [Install and restore](docs/releases/PSVR2.9.md) · [Mission status](docs/STORY_MODE.md)
 

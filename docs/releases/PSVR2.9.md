@@ -34,8 +34,24 @@ VisualV and MVGA share a graphics slot. Use one per profile. The older **GTAVXR-
 
 ## Changes since PSVR2.8
 
+### Sniper scope and VR image stability
+
+- **Zoom smoothing.** The view now settles more gradually as the controllers move. Higher magnification adds more smoothing to reduce visible hand jitter. Both hands use the same timing, and a brief frame stall no longer amplifies a single noisy tracking sample.
+- **Centering and alignment.** The circular view stays centered in the headset. Entering the scope now follows the direction of the in-game model more closely, reducing the initial pull to the left and unwanted tilt.
+- **Flicker and tearing.** Fixed intermittent flashes of an older image during lateral movement at both low and high zoom. A headset retest confirmed that the flashing and tearing were gone. The scripted camera transitions in Three’s Company and By the Book remain separate open issues.
+
+### Manual reloads and vehicle input
+
+- **Sniper rifle.** Improved hand detection during the VR reload animation and fixed a state that could leave the yellow interaction highlight stuck after the animation started.
+- **MG, Combat MG and Combat MG Mk II.** Updated hand proximity detection and the timing of the animated cover and interaction highlights. The changes address the cover closing early and the interaction getting stuck between animation stages. The standard MG still needs a longer in-game retest.
+- **Launcher reloads (experimental).** Updated how the VR interaction recognizes and retains a placement gesture. Offline tests passed. In-headset verification of the latest revision is still pending.
+- **Vehicle passengers.** Fixed an input issue that could slow or interrupt repeated actions after a reload or a character switch in Marriage Counseling. The update also clears vehicle-specific input when returning to on-foot play.
+
+### Story Mode, movement and tools
+
 - **Story Mode** — passenger and character handoffs, the Prologue Trevor prompt, mission results input, ladder approaches, camera glasses and Paparazzo video. Left stick up/down zooms and the right stick frames the view. Scripted interactions now account for movement of the character, with tracking recovery after control returns.
-- **VR presentation and controls** — body-relative walking and turns, scope image stability, vehicle input recovery and manual reload interactions. This release includes the latest experimental Trainer and reload changes. Their behavior across the full campaign is still being tested.
+- **Body-relative walking.** Looking to the side has less influence on your walking direction. The game compares headset and controller movement to distinguish a glance from a physical turn and recover from a drifting heading.
+- **Trainer.** Added experimental throw-mode settings and an optional arc display. Mission-specific interactions still need further testing.
 - **Driving diagnostics** — select **Trainer → Settings → Driving Diagnostics (30s)** and reproduce the issue. Select again during recording to mark a moment. The session’s **native** folder contains a **driving-*.csv** with headset, controller, steering and frame timing information.
 - **Graphics and installation** — Original textures VisualV import, separate graphics installers, direct PSVR2.8 upgrades and a self-contained switcher. The installer verifies hashes and preserves an official backup.
 
