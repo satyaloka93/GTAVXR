@@ -103,9 +103,13 @@ int GX_CALL create(const GxConfig*c,void**out) noexcept {
             if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(&create),&self)&&
                GetModuleFileNameW(self,module,MAX_PATH)<MAX_PATH){std::wstring m(module);p->xr.chainBridgeDir=m.substr(0,m.find_last_of(L"/\\"));}}
         p->xr.perf147.init(false,p->xr.log); // build148: perf telemetry OFF (user closed the performance section)
+        (void)gx_dlss::settings(); // Snapshot the session, including when SR is off.
         native_xr::arm_rider_image(p->xr,directory);
+        p->xr.finalWorldImage=[p](ID3D11Texture2D*t,unsigned e){p->testPicture.stage(p->xr,t,e);};
         if(!p->xr.compact_logging)p->xr.first_image=[p,directory](ID3D11Texture2D*t,unsigned e){native_xr::save_first_image(p->xr,t,e,directory);};
         const int rc=guarded(p,[&](Bridge&v){v.xr.initialize(static_cast<ID3D11Device*>(c->d3d_device),c->width,c->height,c->loader_path,&preopened);});
+        if(!rc && p->xr.compact_logging && !p->xr.perf147.enabled)
+            p->xr.pacing.init(p->xr.perf147.frequency,p->xr.device.Get());
         if(!rc){std::lock_guard<std::mutex> guard(filmLifetime);filmBridge=p;}
         return rc;
     }catch(const std::exception&e){error_text=e.what();return 1;}catch(...){error_text="CREATE_EXCEPTION";return 1;}
@@ -167,6 +171,8 @@ int GX_CALL compose(const GxFrame*f,const double*camera,double n,double z,GxView
         if(!film_views(*f,n,z,*out)){
             native_xr::compose(*f,camera,n,z,*out);
             storyOrigin.record(*out,GetTickCount64());
+            if(gx_board::tracker.sample.load(std::memory_order_relaxed))
+                gx_board::tracker.record(*f,*out,GetTickCount64());
         }
         storyView.record(camera,*out);native_xr::record_body_eye(*out); native_xr::record_rider_views(*f,*out);return 0;}
     catch(const std::exception&e){error_text=e.what();return native_xr::transient_compose_error(e.what())?2:1;}catch(...){error_text="COMPOSE_EXCEPTION";return 1;}
@@ -175,7 +181,7 @@ int GX_CALL capture(void*h,uint64_t f,uint64_t g,uint32_t e,void*t) noexcept {
     return guarded(h,[&](Bridge&b){
         if (b.rideTiming.began && e<2) b.rideTiming.eyeStart[e]=native_xr::Perf147::now();
         b.xr.capture(f,g,e,static_cast<ID3D11Texture2D*>(t));
-        b.testPicture.capture(b.xr,static_cast<ID3D11Texture2D*>(t),e);
+        if(e==1)b.testPicture.save(b.xr);
         if (b.rideTiming.began) b.rideTiming.eyeEnd[e]=native_xr::Perf147::now();
     });
 }
@@ -343,6 +349,24 @@ extern "C" int GX_CALL GtavxrPsvr2SetBikeGrips3(int vehicle,uint32_t model,const
 }
 extern "C" int GX_CALL GtavxrCasSharpness1(int percent) noexcept {
     try { return gx_graphics::configure(percent); } catch(...) { return -1; }
+}
+extern "C" void GX_CALL GtavxrPlanningBoard1(int mask) noexcept {
+    gx_board::tracker.report(unsigned(mask),GetTickCount64());
+}
+extern "C" void GX_CALL GtavxrHudTiming1(int flags) noexcept {
+    native_xr::StartupPacing::reportHud(unsigned(flags),GetTickCount64());
+}
+extern "C" int GX_CALL GtavxrPerformanceOverlay1(int value) noexcept {
+    try { return gx_graphics::configureOverlay(value); } catch(...) { return -1; }
+}
+extern "C" int GX_CALL GtavxrStereoBatch1(int value) noexcept {
+    try { return gx_graphics::configureBatch(value); } catch(...) { return -1; }
+}
+extern "C" int GX_CALL GtavxrDlssSetting1(int field,int value) noexcept {
+    try { return gx_dlss::settings().configure(field,value); } catch(...) { return -1; }
+}
+extern "C" int GX_CALL GtavxrWideSharpness1(int value) noexcept {
+    try { return gx_graphics::configureWide(value); } catch(...) { return -1; }
 }
 extern "C" int GX_CALL GtavxrRegenSettings1(int value) noexcept {
     try { return gx_regen::installed() ? gx_graphics::configureRegen(value) : -1; } catch(...) { return -1; }

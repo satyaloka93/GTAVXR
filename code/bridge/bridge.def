@@ -109,3 +109,9 @@ EXPORTS
     GtavxrStoryOrigin1 @108
     GtavxrStoryCabinet1 @109
     GtavxrStoryScene1 @110
+    GtavxrWideSharpness1 @111
+    GtavxrDlssSetting1 @112
+    GtavxrStereoBatch1 @113
+    GtavxrPerformanceOverlay1 @114
+    GtavxrHudTiming1 @115
+    GtavxrPlanningBoard1 @116

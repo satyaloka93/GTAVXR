@@ -4,13 +4,13 @@ GTAVXR runs on PSVR2 with the PC adapter through **SteamVR's OpenXR runtime**. I
 
 ## Switch between upstream 1.0.5 and the PSVR2 port
 
-1. Close GTA and Suite. [Download PSVR2.9](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.9) and run **GTAVXR-PSVR2.9-Setup.exe**. Choose **1** to install or upgrade or **4** to choose an existing launcher. The full ZIP also includes the BAT switcher and optional graphics installers.
-2. Open the verified launcher and use your existing profile. [Setup, VisualV, MVGA and troubleshooting](releases/PSVR2.9.md)
+1. Close GTA and Suite. [Download PSVR2.10](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.10) and run **GTAVXR-PSVR2.10-Setup.exe**. Choose **1** to install or upgrade or **4** to choose an existing launcher. The full ZIP also includes the BAT switcher and optional graphics installers.
+2. Open the verified launcher and use your existing profile. [Setup, VisualV, MVGA and troubleshooting](releases/PSVR2.10.md)
 3. To switch back, disable fork-specific profile mods, close GTA and Suite, then choose **2** in setup. Keep the verified upstream backup beside the launcher.
 
 The switcher updates one launcher. The port stages its bridge and trainer in a separate runtime folder in the Suite library. It stages the rider for the session and creates zero profile mod entries. Both modes share your ordinary profile, story saves and graphics preferences. If you installed an earlier development bridge or rider manually, restore your original 1.0.5 runtime and disable that rider for a stock comparison.
 
-The PSVR2.9 switcher can upgrade public PSVR2.1 through PSVR2.8 directly. You can also select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
+The PSVR2.10 switcher can upgrade public PSVR2.1 through PSVR2.9 directly. You can also select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
 
 If you see an error for `GTAVXR_SourceBaseline.exe` in the GTA V Legacy folder, close the switcher and open the properties of your usual GTAVXR shortcut. Use its **Target** ending in `GTAVXR.exe`. The standard target is `%LOCALAPPDATA%\Programs\GTAVXR\GTAVXR.exe`. PSVR2.7 may have remembered the mistaken path. Delete `launcher-path.local.txt` beside `Switch-GTAVXR.ps1` to clear that selection, or supply the correct target explicitly.
 
@@ -98,7 +98,24 @@ Use cockpit view. The bundled rider reads the left and right grip bones on the c
 
 Bring each controller near its side of the handlebar and tap its grip button (L1 or R1). Bring the controller within 15 cm of the corresponding grip marker. GTA’s riding animation takes over that hand when it latches. The free hand follows your controller within reach of its animated shoulder. The companion measures the rider’s arm length from a bent elbow. Tap that button again to free the hand. With both hands attached, hold your normal riding position for a quarter second to establish straight ahead. Bringing the right hand back relative to the left steers right. At the default sensitivity, for maximum steering move each hand about 5 cm in opposite directions. Moving both hands together lets you shift your body while riding straight. With one hand attached you can steer with the stick.
 
-Open **VR Menu → Trainer → Settings → Bike & Vehicle Settings** for riding controls. **Take Test Picture (10s)** is on the main Settings page. Close Trainer and look at the problem. Both eye images save in the current Suite session’s `native/activation-*` folder. The matching text file records the vehicle model or on-foot state, equipped and selected weapon names and hashes, and any recently confirmed support hand.
+## Graphics and performance
+
+Open **VR Menu → Trainer → Settings → Graphics** and select **Sharpening Filter**. CAS is the default. Try Wide for stronger local contrast. If it still looks subtle at 100%, switch to Wide+ and start around 70%. Wide+ also boosts larger details. Lower the setting if bright outlines appear around edges. Use **Sharpness** to adjust any filter in 5% steps. At 0% sharpening is bypassed. The same settings apply to both eyes with or without upscaling. Flat panels and theatre views are excluded.
+
+**Performance Overlay** under **Trainer → Settings → Graphics** saves Off (default), Left or Right and updates live. The panel refreshes once a second during gameplay, including the radial wheel and Trainer. It yields to other layers when the runtime has no space. Flat pause screens and cutscenes hide it.
+
+- **FPS**, **Frame ms** and **P95 ms** use the time between app frame submissions. P95 is the interval that 95% of frames meet or beat. At 90 Hz the refresh budget is 11.11 ms.
+- **GPU ms** samples elapsed GPU queue time across both views and HUD preparation. **DLSS+ ms** is the portion for the batched stereo pass including both DLSS evaluations and final output. **HUD ms** measures the queue span after the world copies through layer preparation. These spans can include waits. Unavailable samples show dashes.
+- Normal play records **FRAME_PACING** summaries in the active session’s xr.log, even with the panel off. Compare play, wheel and menu frame intervals, sampled GPU spans and overlay draw costs. The over110 counters flag intervals above 110% of the predicted display period. Use SteamVR for compositor reprojection totals.
+- The game script reports native wheel visibility separately from the XR radial layer. Check **hud_reports** for live script coverage, **hud_wheel** for GTA’s HUD, and **radial_ui** and **trainer_ui** for the XR paths. Held input alone goes into **held** and overlapping menus into **mixed**. For each category, **gap_ms** covers the time from the previous end-frame return to the next begin callback, **prewait_ms** covers bridge preparation before xrWaitFrame, and **wait_ms** covers the wait itself. These are elapsed times and may include scheduling delays.
+
+**Stereo Batching** is on by default. It combines both DLSS SR evaluations into one GPU submission while keeping independent images and histories. Toggle it live under **Trainer → Settings → Graphics**. Compare the same view with it off if motion looks uneven. Native resolution, menus, cutscenes, neural rendering, REGEN and diagnostic timing retain the regular path. In the session xr.log, each FRAME_TIMING line includes batched_pairs and single_eyes for the last 600 frames. Single eyes can include periodic diagnostic captures.
+
+In the same Graphics page, **DLSS Super Resolution** selects Off, Quality, Balanced, Performance or Ultra Performance for the current profile. **DLSS Preset** requests Auto, J, K, L or M for both eyes. Auto leaves the model selection to DLSS. The runtime or a driver override can affect the result. The letter only applies when SR is on. The separate neural rendering setting is preserved.
+
+An asterisk shows a change since launch. Exit GTA normally through the game and relaunch the same profile. The launcher and Trainer share the SR level. You can leave both settings on their current values if you only want to compare sharpening. A temporary launcher graphics fallback protects the saved choices. The session xr.log records the requested letter and the actual render and output sizes.
+
+Open **VR Menu → Trainer → Settings → Bike & Vehicle Settings** for riding controls. **Take Test Picture (10s)** is on the main Settings page. Close Trainer and look at the problem. The two images show the final world view after any upscaling and sharpening, before separate OpenXR overlays and headset processing. The text file includes output resolution, filter and strength. Both eye images save in the current Suite session’s `native/activation-*` folder. The matching text file records the vehicle model or on-foot state, equipped and selected weapon names and hashes, and any recently confirmed support hand.
 
 ### Reporting slow steering or low FPS
 

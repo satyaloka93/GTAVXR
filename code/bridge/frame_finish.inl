@@ -1,10 +1,11 @@
 // Actual Session finish/layer selection; included by CPU service doubles too.
     void finish(uint64_t id,uint64_t gen,bool cancel=false) {
+        if(cancel)eyeChain.cancel_pair();
         if(!begun){scopeSources.invalidate();demand(cancel||!id,"XR_NO_FRAME");return;}
         const long long perfStart147=Perf147::now();perf147.steps.reset(perfStart147);
         demand(cancel||(!fault&&id==frame&&gen==generation),"XR_FINISH_IDENTITY");
         for(auto&e:eyes)demand(!e.acquired,"XR_UNRELEASED_IMAGE");demand(!panelEye.acquired&&!scopePanelEye.acquired,"XR_UNRELEASED_IMAGE");
-        bool submit=!cancel&&visible&&!theatre.discard;demand(!submit||copied==2,"XR_INCOMPLETE_PAIR");
+        bool submit=!cancel&&visible&&!theatre.discard;demand(!submit||(copied==2&&!eyeChain.staged()),"XR_INCOMPLETE_PAIR");
         std::array<XrCompositionLayerProjectionView,2> views{{{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW},{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}}};
         for(unsigned e=0;e<2;++e){views[e].pose=rendered[e].pose;views[e].fov=rendered[e].fov;views[e].subImage.swapchain=eyes[e].swap;views[e].subImage.imageRect.extent={int32_t(width),int32_t(height)};}
         XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};layer.space=space;layer.viewCount=2;layer.views=views.data();
@@ -75,6 +76,7 @@
             if(perf147.cpu("native_ui_layer",[&](){return native_ui_layer(nativePanels[n],true,n);}))layers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&nativePanels[n]);
         }
         XrCompositionLayerQuad options{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        const auto modalStart=pacing.enabled && world && overlayState.visible ? Perf147::now():0;
         if(world&&count<layerLimit&&overlayState.visible){
             if(overlayState.version==3){
                 if(perf147.cpu("native_menu_layer",[&](){return native_menu_layer(options);}))layers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&options);
@@ -86,6 +88,7 @@
             layers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&options);
             }
         }
+        if(modalStart)pacing.overlayMs=double(Perf147::now()-modalStart)*1000./double(pacing.frequency);
         XrCompositionLayerQuad cheekyMenu{XR_TYPE_COMPOSITION_LAYER_QUAD};
         if(world&&count<layerLimit&&perf147.cpu("cheeky_menu_layer",[&](){return cheeky_menu_layer(cheekyMenu);}))
             layers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&cheekyMenu);
@@ -116,9 +119,24 @@
         }
         note_scope_frame(scopePanel.active,steadyEligible?steadyMask:0u,opticFov,timing.predictedDisplayTime);
         if(haveSubtitles)layers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&subtitles);
+        XrCompositionLayerQuad performance{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        if(world && !theatre.active && count<uiMaxLayers && count<std::size(layers) && pacing.enabled &&
+           timingPanel.swap && timing_layer(performance,gx_graphics::performanceOverlay().load(std::memory_order_relaxed))){
+            layers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&performance);
+            pacing.drawn=true;
+        }
         XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};ei.displayTime=timing.predictedDisplayTime;ei.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;ei.layerCount=count;ei.layers=submit?layers:nullptr;
         if(submit&&!cancel)publish_cheeky_gaze(); // read by Cheeky at the next frame's DLSS evaluations
-        health("end_before");perf147.seal(context.Get());check(perf147.cpu("xrEndFrame",[&](){return api.EndFrame(session,&ei);}),"EndFrame");begun=false;scopeSources.invalidate();invalidate_scope_optics(!cancel);health("end_after");if(submit){if(scopePanel.active)++scope_frames;else if(panel)++menu_frames;else{++submitted;if(theatre.active)++theatre_frames;}}
+        const bool pacedWorld=world && !theatre.active && state==XR_SESSION_STATE_FOCUSED;
+        pacing.overlayVersion=overlayState.visible ? overlayState.version : 0;
+        pacing.hudFlags=pacing.enabled ? StartupPacing::latestHud(GetTickCount64()) : 0;
+        const auto mode=StartupPacing::classify(pacing.overlayVersion,cheekyMenuOpen,pacing.hudFlags);
+        pacing.seal(context.Get(),pacedWorld,mode);
+        health("end_before");perf147.seal(context.Get());
+        pacing.mark(StartupPacing::End);
+        check(perf147.cpu("xrEndFrame",[&](){return api.EndFrame(session,&ei);}),"EndFrame");
+        if(pacing.enabled)pacing.finish(Perf147::now(),frame,double(timing.predictedDisplayPeriod)*1e-6,pacedWorld,script_vehicle(),log,mode,submit && panel);
+        begun=false;scopeSources.invalidate();invalidate_scope_optics(!cancel);health("end_after");if(submit){if(scopePanel.active)++scope_frames;else if(panel)++menu_frames;else{++submitted;if(theatre.active)++theatre_frames;}}
         perf147.cpuRecord(frame,generation,cancel?"cancel":"finish",timing.predictedDisplayTime,timing.predictedDisplayPeriod,timing.shouldRender!=0,perfStart147,Perf147::now());
         LARGE_INTEGER qpc;QueryPerformanceCounter(&qpc);
         if(!compact_logging||frame<=5||frame%120==0)log("FRAME id="+std::to_string(frame)+" generation="+std::to_string(generation)+" display_time="+std::to_string(timing.predictedDisplayTime)+" qpc="+std::to_string(qpc.QuadPart)+" copies="+std::to_string(copied)+" layers="+std::to_string(ei.layerCount)+" mode="+(scopePanel.active?"SCOPE":panel?"MENU":theatre.active?"THEATRE":"WORLD")+" projection="+(world?"1":"0")+" subtitles="+(haveSubtitles?"1":"0")+

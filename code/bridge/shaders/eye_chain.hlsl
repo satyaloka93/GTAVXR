@@ -126,3 +126,57 @@ float4 PsCas(float4 p : SV_Position) : SV_Target
         c.a = 1;
     return c;
 }
+
+// Wide samples between adjacent texels. Limit luma gain near noise and high-contrast edges.
+float lum(float3 x) {return dot(x,float3(.2126,.7152,.0722));}
+float tap(float2 pixel) {
+    float2 q=clamp(pixel,SrcRect.xy+.5,SrcRect.xy+SrcRect.zw-.5);
+    return lum(saturate(Source.SampleLevel(Linear,q/SrcSize,0).rgb));
+}
+float4 PsWide(float4 p:SV_Position):SV_Target{
+    float4 c=ReadBlit(p);
+    float2 pt=SrcRect.xy+(p.xy-DstOrigin)*SrcRect.zw/DstSize;
+    float n=tap(pt+float2(0,-1.5)),s=tap(pt+float2(0,1.5)),e=tap(pt+float2(1.5,0)),w=tap(pt+float2(-1.5,0));
+    float3 color=saturate(c.rgb);
+    float y=lum(color);
+    float lo=min(y,min(min(n,s),min(e,w)));
+    float hi=max(y,max(max(n,s),max(e,w)));
+    float contrast=hi-lo;
+    float smoothMask=smoothstep(1.0/255.0,7.0/255.0,contrast);
+    float detail=y-.25*(n+s+e+w);
+    float gain=Sharpness*2.25;
+    float limit=Sharpness*min(24.0/255.0,0.72*contrast);
+    float boost=clamp(gain*detail*smoothMask,-limit,limit);
+    float room=0.32*limit;
+    boost=clamp(boost,lo-y-room,hi-y+room);
+    c.rgb=saturate(color+boost);
+    if (Flags&2) c.rgb=ToLinear(c.rgb);
+    if (Flags&4) c.a=1;
+    return c;
+}
+
+// Combine two scales locally so detail survives resampling in the headset.
+// Bound against the inner taps so an edge in the outer ring can't light up a flat area.
+float4 PsWidePlus(float4 p : SV_Position) : SV_Target
+{
+    float4 c = ReadBlit(p);
+    float2 pt = SrcRect.xy + (p.xy - DstOrigin) * SrcRect.zw / DstSize;
+    float n = tap(pt + float2(0,-1.5)), s = tap(pt + float2(0,1.5));
+    float w = tap(pt + float2(-1.5,0)), e = tap(pt + float2(1.5,0));
+    float outer = .25 * (tap(pt + float2(0,-3.5)) + tap(pt + float2(0,3.5))
+                       + tap(pt + float2(-3.5,0)) + tap(pt + float2(3.5,0)));
+    float3 color = saturate(c.rgb);
+    float y = lum(color);
+    float lo = min(y, min(min(n,s), min(e,w)));
+    float hi = max(y, max(max(n,s), max(e,w)));
+    float contrast = hi - lo;
+    float mask = smoothstep(2.0/255.0, 11.0/255.0, contrast);
+    float detail = 1.5 * (y - .25 * (n+s+e+w)) + 2.5 * (y - outer);
+    float limit = min(36.0/255.0, .95 * contrast);
+    float room = min(6.0/255.0, .27 * limit);
+    float boost = clamp(detail * mask, -limit, limit);
+    c.rgb = saturate(color + Sharpness * clamp(boost, lo-y-room, hi-y+room));
+    if (Flags & 2) c.rgb = ToLinear(c.rgb);
+    if (Flags & 4) c.a = 1;
+    return c;
+}

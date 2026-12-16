@@ -1,13 +1,17 @@
 #pragma once
 // A bounded set of matched pairs, not per-frame readback. Native final pre-HUD BGRA8 only.
 namespace native_xr {
-inline void save_first_image(Session&x,ID3D11Texture2D*source,unsigned eye,const std::wstring&directory,const std::wstring&label={}){
-    const auto prefix=!label.empty()?label:x.submitted==0?std::wstring(L"/first"):L"/sample-"+std::to_wstring(x.frame);
-    const auto name=directory+prefix+(eye?L"-R.bmp":L"-L.bmp");
-    D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);demand(x.compatible(d),"SCREENSHOT_SHAPE");
+// Queue the copy while the caller still owns the source. Only the staging texture survives XR release.
+inline ComPtr<ID3D11Texture2D> stage_image(Session&x,ID3D11Texture2D*source,bool finalWorld){
+    D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);
+    demand(finalWorld ? x.shaped(d,x.width,x.height) : x.compatible(d),"SCREENSHOT_SHAPE");
     d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.MiscFlags=0;
     ComPtr<ID3D11Texture2D> staging;demand(SUCCEEDED(x.device->CreateTexture2D(&d,nullptr,&staging)),"SCREENSHOT_STAGING");
-    x.context->CopyResource(staging.Get(),source);D3D11_MAPPED_SUBRESOURCE m{};
+    x.context->CopyResource(staging.Get(),source);return staging;
+}
+inline void save_staged_image(Session&x,const ComPtr<ID3D11Texture2D>&staging,const std::wstring&name){
+    D3D11_TEXTURE2D_DESC d{};staging->GetDesc(&d);
+    D3D11_MAPPED_SUBRESOURCE m{};
     demand(SUCCEEDED(x.context->Map(staging.Get(),0,D3D11_MAP_READ,0,&m)),"SCREENSHOT_MAP");
     HANDLE f=INVALID_HANDLE_VALUE;
     try {
@@ -31,6 +35,11 @@ inline void save_first_image(Session&x,ID3D11Texture2D*source,unsigned eye,const
         demand(FlushFileBuffers(f),"SCREENSHOT_FLUSH");CloseHandle(f);f=INVALID_HANDLE_VALUE;
     }catch(...){if(f!=INVALID_HANDLE_VALUE){CloseHandle(f);DeleteFileW(name.c_str());}x.context->Unmap(staging.Get(),0);throw;}
     x.context->Unmap(staging.Get(),0);
+}
+inline void save_first_image(Session&x,ID3D11Texture2D*source,unsigned eye,const std::wstring&directory,const std::wstring&label={}){
+    const auto prefix=!label.empty()?label:x.submitted==0?std::wstring(L"/first"):L"/sample-"+std::to_wstring(x.frame);
+    const auto name=directory+prefix+(eye?L"-R.bmp":L"-L.bmp");
+    save_staged_image(x,stage_image(x,source,false),name);
     x.log(std::string(x.submitted==0?"FIRST_IMAGE eye=":"SAMPLED_IMAGE eye=")+std::to_string(eye)+" frame="+std::to_string(x.frame)+" generation="+std::to_string(x.generation));
 }
 }

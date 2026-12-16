@@ -36,3 +36,20 @@ add_executable(bike_audio_test EXCLUDE_FROM_ALL tests/bike_audio_test.cpp bike_a
 target_compile_features(bike_audio_test PRIVATE cxx_std_20)
 target_compile_definitions(bike_audio_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(bike_audio_test PRIVATE mmdevapi ole32)
+
+add_executable(final_world_picture_test EXCLUDE_FROM_ALL tests/final_world_picture_test.cpp bike_audio.cpp)
+target_compile_features(final_world_picture_test PRIVATE cxx_std_20)
+target_compile_definitions(final_world_picture_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(final_world_picture_test PRIVATE "${OPENXR_INCLUDE_DIR}")
+target_link_libraries(final_world_picture_test PRIVATE d3d11 dxgi gdi32 user32 mmdevapi ole32)
+
+# Never put the software test double beside the production forwarders.
+add_library(stereo_batch_copy SHARED EXCLUDE_FROM_ALL tests/stereo_batch_copy.cpp)
+set_target_properties(stereo_batch_copy PROPERTIES OUTPUT_NAME "nvngx.dll_gtavxr_sr"
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-only")
+add_executable(stereo_batch_test EXCLUDE_FROM_ALL tests/stereo_batch_test.cpp bike_audio.cpp)
+target_compile_features(stereo_batch_test PRIVATE cxx_std_20)
+target_compile_definitions(stereo_batch_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(stereo_batch_test PRIVATE "${OPENXR_INCLUDE_DIR}")
+target_link_libraries(stereo_batch_test PRIVATE d3d11 dxgi gdi32 user32 mmdevapi ole32)
+add_dependencies(stereo_batch_test stereo_batch_copy)

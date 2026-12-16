@@ -76,6 +76,8 @@
 #include "scope_scene.h"
 
 #include "perf147_bridge.h"
+#include "startup_pacing.h"
+#include "planning_board_gpu.h"
 #include "eye_chain_gpu.h" // 167-neural A2/B2
 #include "theatre_gpu.h"
 #include "world_pixel_probe.h"
@@ -519,6 +521,7 @@ struct Session {
     XrInstance instance{};XrSystemId system{};XrSession session{};XrSpace space{};
     ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;
     Perf147 perf147;
+    StartupPacing pacing;
     std::array<Eye,2> eyes;
     std::array<XrView,2> rendered{{{XR_TYPE_VIEW},{XR_TYPE_VIEW}}};
     XrFrameState timing{XR_TYPE_FRAME_STATE};XrSessionState state=XR_SESSION_STATE_UNKNOWN;
@@ -662,6 +665,7 @@ struct Session {
     std::function<void(const std::string&)> log=[](const std::string&){};
     std::function<void(ID3D11Texture2D*,unsigned)> first_image;
     std::function<void(ID3D11Texture2D*,unsigned)> rider_image;
+    std::function<void(ID3D11Texture2D*,unsigned)> finalWorldImage;
     bool rawMapMask=false;
     bool compact_logging=false; // user play: sparse receipts, no automatic readback images.
     GxWristProfiles wristProfiles=gx_wrist::defaults();
@@ -1431,6 +1435,7 @@ struct Session {
     void set_ui_element_profiles(const GxUiElementProfiles&p){demand(gx_ui_element::valid(p),"UI_ELEMENT_PROFILE_ABI");
         if(!gx_ui_element::same(p,uiElementProfiles)){uiElementProfiles=p;rightPlanFrame=rightUiFrame=elementUiFrame=0;}}
 #include "menu_layer.inl"
+#include "performance_layer.inl"
 #include "wrist_layer.inl"
 #include "weapon_hud_layer.inl"
 #include "native_ui_layer.inl"
@@ -1542,13 +1547,15 @@ struct Session {
         demand(selected_format,"XR_SWAPCHAIN_FORMAT");
         for(unsigned e=0;e<2;++e) {
             demand(configs[e].maxImageRectWidth>=w&&configs[e].maxImageRectHeight>=h,"XR_IMAGE_SIZE");
-            XrSwapchainCreateInfo sw{XR_TYPE_SWAPCHAIN_CREATE_INFO};sw.usageFlags=XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT|XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+            XrSwapchainCreateInfo sw{XR_TYPE_SWAPCHAIN_CREATE_INFO};sw.usageFlags=XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT|XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT|XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
             sw.format=selected_format;sw.sampleCount=1;sw.width=w;sw.height=h;sw.faceCount=sw.arraySize=sw.mipCount=1;
             check(api.CreateSwapchain(session,&sw,&eyes[e].swap),"CreateSwapchain");
             check(api.EnumerateSwapchainImages(eyes[e].swap,0,&n,nullptr),"ImageCount");demand(n&&n<=16,"XR_IMAGE_COUNT");
             eyes[e].images.assign(n,{XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR});
             check(api.EnumerateSwapchainImages(eyes[e].swap,n,&n,reinterpret_cast<XrSwapchainImageBaseHeader*>(eyes[e].images.data())),"Images");
         }
+        // Avoid creating a new swapchain in the middle of an active VR session.
+        prepare_timing_panel();
         log("EYE_VIEWS recommended="+std::to_string(configs[0].recommendedImageRectWidth)+"x"+std::to_string(configs[0].recommendedImageRectHeight)+","+
             std::to_string(configs[1].recommendedImageRectWidth)+"x"+std::to_string(configs[1].recommendedImageRectHeight)+" max="+
             std::to_string(configs[0].maxImageRectWidth)+"x"+std::to_string(configs[0].maxImageRectHeight)+" chosen="+std::to_string(w)+"x"+std::to_string(h));
@@ -1607,14 +1614,18 @@ struct Session {
                 log("WORLD_PIXELS eye="+std::to_string(eye)+detail);
         }
         if(!running)return out;
+        if(pacing.enabled)pacing.beginWait(Perf147::now(),perfStart147);
         XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};check(perf147.cpu("xrWaitFrame",[&](){return api.WaitFrame(session,&wi,&timing);}),"WaitFrame");
         {   // build133 FRAME_TIMING: delivered cadence between successive WaitFrame returns, every 600 frames.
             LARGE_INTEGER now;QueryPerformanceCounter(&now);
+            if(pacing.enabled)pacing.t[StartupPacing::Setup]=now.QuadPart;
             if(timingLast&&timingFrequency>0){const double ms=double(now.QuadPart-timingLast)*1000.0/double(timingFrequency);
                 const double period=double(timing.predictedDisplayPeriod)/1e6;++timingFrames;timingSumMs+=ms;if(ms>timingMaxMs)timingMaxMs=ms;
                 if(period>0&&ms>period*1.5)++timingLate;
                 if(timingFrames>=600){std::ostringstream s;s<<std::fixed<<std::setprecision(2)<<"FRAME_TIMING frames="<<timingFrames<<" avg_ms="<<timingSumMs/double(timingFrames)
-                    <<" max_ms="<<timingMaxMs<<" period_ms="<<period<<" late="<<timingLate<<" width="<<width<<" height="<<height;log(s.str());
+                    <<" max_ms="<<timingMaxMs<<" period_ms="<<period<<" late="<<timingLate<<" width="<<width<<" height="<<height
+                    <<" batched_pairs="<<eyeChain.batchedPairs<<" single_eyes="<<eyeChain.singleEyes;log(s.str());
+                    eyeChain.batchedPairs=eyeChain.singleEyes=0;
                     timingFrames=timingLate=0;timingSumMs=timingMaxMs=0;}}
             timingLast=now.QuadPart;
         }
@@ -1673,6 +1684,7 @@ struct Session {
             log(s.str());
         }
         perf147.cpuRecord(frame,generation,"begin",timing.predictedDisplayTime,timing.predictedDisplayPeriod,timing.shouldRender!=0,perfStart147,Perf147::now());
+        pacing.open(context.Get(),frame,visible);
         return out;
     }
 #include "frame_capture.inl"
@@ -2277,6 +2289,8 @@ struct Session {
         set_bar_held(0,GetTickCount64());
         seatSettingsWatch.reset();
         { std::lock_guard<std::mutex> lock(seatMutex); ridingView={}; }
+        gx_board::tracker.report(0,0);planningBoard={};
+        pacing.close(context.Get());
         perf147.close(context.Get());
         if(!api.module){reset_frame_presentation();return;}
         actions.stop_rumble();rumbleTick=0;close_scope_optics();scopeSources.close();scopeSourceCaptureEnabled=false;spatialOwnerGate=gx_haptic::ImmediateOwnerGate();
@@ -2284,6 +2298,7 @@ struct Session {
         if(begun)finish(0,0,true);
         close_theatre(); // its views of the eye swapchain images go first
         close_eye_chain(); // 167-neural B2: before the swapchains it draws into
+        close_timing_panel();
         close_overlay();
         close_cheeky_menu();
         close_wrist();

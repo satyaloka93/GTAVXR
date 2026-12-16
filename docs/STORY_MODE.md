@@ -44,6 +44,14 @@ The target vehicle lost health in every stage. SteamVR recorded 4,852 presents i
 
 **Shutdown failure.** After the trial completed, GTA stopped responding to a close request. Its hang detector wrote a dump. The suite recorded `CLOSED` and exit code `-1073741819`. Check the exit code and dump independently of playback and trial completion. All 24 save and replay hashes and the VR settings matched after cleanup.
 
+## Planning boards in stereo
+
+**Retest** · The first Jewel Store briefing showed photos and notes only in the left eye. The [Jewel controller](https://github.com/calamity-inc/GTA-V-Decompiled-Scripts/blob/593b204719dbeb519418390523f1ba8e4942d8d6/decompiled_scripts/heist_ctrl_jewel.c#L10136-L10147) draws the artwork as a 3D Scaleform movie. The bridge uses the [board locations and headings](https://github.com/calamity-inc/GTA-V-Decompiled-Scripts/blob/593b204719dbeb519418390523f1ba8e4942d8d6/decompiled_scripts/standard_global_init.c#L2924-L2937) and the controller's pin coordinates to reproject the board region from the current left image into the right view. The same correction covers the Bureau Raid, Merryweather Heist, Paleto Score and Big Score boards. No failure has been confirmed at those four checkpoints.
+
+The companion checks the active heist scripts every 200 ms. A stale report expires after 750 ms. The bridge checks the camera position, frame and tracking generation before drawing. With the eye processing chain enabled, both depth images must match the frame. With the chain off, only a close, front-facing view qualifies and objects crossing the board can be copied with it. Flat and theatre views are excluded.
+
+The synthetic stereo test checks parallax, foreground masking in each eye and unchanged pixels outside the board on the software renderer and hardware DLSS, with batching on and off. At the briefing, compare a photo corner with its pin one eye at a time, then lean sideways and check the room as you look away. In the session log, `PLANNING_BOARD ... site=factory` identifies the shared Jewel and Bureau site. `depth=1 submitted=1` indicates a depth-tested draw. It cannot verify that the mission artwork reached the headset.
+
 ## The Jewel Store Job · Smart approach
 
 The local Arcade experiment was withdrawn. Session `20261214T221852-79cd0401d6f3` logged eight requests and eight timeouts. The overlay drew in both eyes, but it identified a surface along the headset view. That point had no verified connection to the in-game result. The player also reported a failure with gas. The trace cannot confirm which gas item was active.

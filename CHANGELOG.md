@@ -1,5 +1,14 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.10
+
+- Added Wide and Wide+ sharpening alongside CAS. Test pictures now capture both eyes after upscaling and sharpening.
+- Added per-profile DLSS Super Resolution and model preset controls in Trainer. Restart GTA to apply either change.
+- Enabled stereo batching for compatible DLSS gameplay. Each eye keeps its own image and history. The new Graphics toggle takes effect immediately.
+- Added a live performance overlay and separate timing reports for gameplay, the wheel and Trainer.
+- Added a stereo correction for heist planning boards. Synthetic stereo tests passed. Headset confirmation at the Jewel Store briefing is pending.
+- Added direct PSVR2.9 upgrades to the standalone setup and portable switcher. Rebuilt both optional graphics installers.
+
 ## 1.0.5-psvr2.9
 
 - **Sniper scope** — added stronger smoothing at higher zoom, centered the view, reduced the leftward shift on entry and fixed intermittent flicker and tearing during movement.

@@ -18,6 +18,7 @@ class TestPicture {
     uint64_t frame_=0,generation_=0;
     std::wstring label_,leftPath_;
     bool writing_=false,leftSaved_=false;
+    ComPtr<ID3D11Texture2D> images_[2];
     std::string poseReceipt_;
     static std::string poseReceipt(const Session& x){
         std::ostringstream receipt;
@@ -60,12 +61,13 @@ class TestPicture {
     }
     void finish(bool saved) noexcept {
         if(!saved && leftSaved_)DeleteFileW(leftPath_.c_str());
+        images_[0].Reset();images_[1].Reset();
         writing_=leftSaved_=false;
         pictureTimer.finish(saved);
     }
 public:
     ~TestPicture(){if(writing_)finish(false);}
-    void capture(Session& x,ID3D11Texture2D* source,unsigned eye) noexcept {
+    void stage(Session& x,ID3D11Texture2D* source,unsigned eye) noexcept {
         if(!writing_ && !pictureTimer.pending())return;
         try{
             if(writing_ && (frame_!=x.frame || generation_!=x.generation)){
@@ -77,12 +79,25 @@ public:
             if(eye==0){
                 if(!pictureTimer.claim(GetTickCount64()))return;
                 writing_=true;frame_=x.frame;generation_=x.generation;
-                poseReceipt_=poseReceipt(x);
+                poseReceipt_=poseReceipt(x)+" stage=final_world size="+std::to_string(x.width)+"x"+std::to_string(x.height)
+                    +" filter="+gx_graphics::filterName(x.eyeChain.filter)+" sharpness_percent="+std::to_string(int(x.eyeChain.sharpness*100+.5f));
                 label_=L"/test-picture-"+std::to_wstring(generation_)+L"-"+std::to_wstring(frame_);
                 leftPath_=x.chainDataDir+label_+L"-L.bmp";
             }else if(!writing_)return;
-            save_first_image(x,source,eye,x.chainDataDir,label_);
-            if(eye==0){leftSaved_=true;return;}
+            images_[eye]=stage_image(x,source,true);
+        }catch(const std::exception& error){
+            if(writing_)finish(false);
+            try{x.log(std::string("TEST_PICTURE staging failed ")+error.what());}catch(...){}
+        }
+    }
+    // Map only after both swapchain images have been released. Never save a mixed pair.
+    void save(Session& x) noexcept {
+        if(!writing_)return;
+        try{
+            demand(images_[0] && images_[1] && frame_==x.frame && generation_==x.generation,"SCREENSHOT_PAIR");
+            save_staged_image(x,images_[0],leftPath_);
+            leftSaved_=true;
+            save_staged_image(x,images_[1],x.chainDataDir+label_+L"-R.bmp");
             finish(true);
             std::ostringstream receipt;
             receipt<<"TEST_PICTURE saved frame="<<frame_<<" generation="<<generation_<<poseReceipt_;

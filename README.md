@@ -10,7 +10,9 @@ Play GTA V Legacy Story Mode in VR with native stereoscopic rendering, six-degre
 
 ## PSVR2 fork for GTAVXR 1.0.5
 
-**[Get PSVR2.9 for Sense and Quest Touch](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.9)** · [Install, upgrade and restore](docs/releases/PSVR2.9.md) · [Story Mode tracker](docs/STORY_MODE.md)
+**[Get PSVR2.10 for Sense and Quest Touch](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.10)** · [Install, upgrade and restore](docs/releases/PSVR2.10.md) · [Story Mode tracker](docs/STORY_MODE.md)
+
+PSVR2.10 adds live sharpening filters, stereo DLSS batching, a performance overlay and a correction for heist planning boards. Open **Trainer → Settings → Graphics** to adjust these rendering options or select a DLSS level and preset for the next launch. [Graphics and monitoring guide](docs/PSVR2.md#graphics-and-performance)
 
 PSVR2.9 adds mission camera, passenger and character transition improvements, driving diagnostics and [VisualV original textures](tools/psvr2-release/VisualV.md). Use **Mods → Add mod** with the modified Original ZIP or the main VisualV 1.0.630 OIV. The full package also includes guided VisualV and [MVGA setup](tools/psvr2-release/MVGA-README.md). Enable one graphics pack per profile.
 

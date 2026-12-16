@@ -12,7 +12,7 @@ class StandaloneSetup {
             string mode = interactive ? "" : args[0];
             bool choose = false;
             if (interactive) {
-                Console.WriteLine("GTAVXR PSVR2.9\n1. Install or update\n2. Restore upstream 1.0.5\n3. Check active launcher\n4. Choose a different launcher to install or update\nPress Enter to exit.");
+                Console.WriteLine("GTAVXR PSVR2.10\n1. Install or update\n2. Restore upstream 1.0.5\n3. Check active launcher\n4. Choose a different launcher to install or update\nPress Enter to exit.");
                 switch (Console.ReadLine()) {
                     case "1": mode = "Install"; break;
                     case "2": mode = "Upstream"; break;
@@ -22,7 +22,7 @@ class StandaloneSetup {
                 }
             }
             if (args.Length > 2 || (mode != "Install" && mode != "Upstream" && mode != "Status"))
-                throw new ArgumentException("Usage: GTAVXR-PSVR2.9-Setup.exe [Install|Upstream|Status] [launcher.exe]");
+                throw new ArgumentException("Usage: GTAVXR-PSVR2.10-Setup.exe [Install|Upstream|Status] [launcher.exe]");
             string launcher = args.Length == 2 ? Path.GetFullPath(args[1]) : null;
             if (launcher != null && !launcher.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Select the GTAVXR launcher executable.");

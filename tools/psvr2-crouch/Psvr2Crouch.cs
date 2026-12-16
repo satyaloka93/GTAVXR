@@ -1512,11 +1512,51 @@ public class GtavxrPsvr2Crouch : Script
         }
     }
 
+    // Sample the game's HUD on its script thread. The native wheel can bypass
+    // the XR list/radial overlay. Keep held inputs distinct from visible UI.
+    [DllImport("gtavxr_native_openxr.dll", CallingConvention=CallingConvention.Cdecl)]
+    static extern void GtavxrHudTiming1(int flags);
+    bool reportHudTiming=true;
+    void SampleHudTiming(){
+        if(!reportHudTiming)return;
+        try{
+            bool visible=Function.Call<bool>(Hash.IS_HUD_COMPONENT_ACTIVE,19);
+            bool held=Function.Call<bool>(Hash.IS_CONTROL_PRESSED,0,37) ||
+                      Function.Call<bool>(Hash.IS_DISABLED_CONTROL_PRESSED,0,37);
+            GtavxrHudTiming1((visible?1:0) | (held?2:0));
+        }catch(EntryPointNotFoundException){reportHudTiming=false;}
+         catch(DllNotFoundException){reportHudTiming=false;}
+    }
+
+    [DllImport("gtavxr_native_openxr.dll", CallingConvention=CallingConvention.Cdecl)]
+    static extern void GtavxrPlanningBoard1(int sites);
+    static readonly string[] boardControllers={
+        "heist_ctrl_jewel","heist_ctrl_agency","heist_ctrl_docks","heist_ctrl_rural","heist_ctrl_finale"
+    };
+    readonly uint[] boardKeys=new uint[boardControllers.Length];
+    bool boardExport=true;
+    int boardPoll;
+    void CheckPlanningBoards(int now){
+        if(!boardExport || unchecked((uint)(now-boardPoll))<200)return;
+        boardPoll=now;
+        int mask=0;
+        for(int i=0;i<boardKeys.Length;++i){
+            if(boardKeys[i]==0)boardKeys[i]=Function.Call<uint>(Hash.GET_HASH_KEY,boardControllers[i]);
+            if(Function.Call<int>(Hash.GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH,boardKeys[i])>0)
+                mask|=1<<Math.Max(0,i-1); // Jewel and Agency share the factory board.
+        }
+        try{GtavxrPlanningBoard1(mask);}
+        catch(EntryPointNotFoundException){boardExport=false;}
+        catch(DllNotFoundException){boardExport=false;}
+    }
+
     void OnTick(object sender, EventArgs e)
     {
         GuardLegacyWeaponSelection();
         if (!bridge || !fireInputExport)ReleaseScopeAim();
         if (!bridge){story.Stop();return;}
+        SampleHudTiming();
+        CheckPlanningBoards(Environment.TickCount);
         story.Tick(Environment.TickCount,sessionDirectory);
         story.OriginTick(Environment.TickCount,sessionDirectory);
         ApplyFireGuard();

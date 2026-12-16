@@ -79,6 +79,7 @@ function Read-Mode([string]$Path = $Launcher, [switch]$SkipUnrecognized) {
     if ($hash -eq '2B2ACE452156450D338E30B100B88D13AA5BB13A66861ADBE60C332FA9AF59F3') { return 'DriveV preview' }
     if ($hash -eq 'E78AE1028AA7C77800924D3AD7DAC338C906FB0D70DDFA43160DB1C09EF85121') { return 'PSVR2.7' }
     if ($hash -eq '0886078639FFA927A8BE4EC895A09485724D1C03B533A865ABFFCBC14EED4DDF') { return 'PSVR2.8' }
+    if ($hash -eq '9CA79A8292A032241C1BF5EED37A6E9010AA03530707C37576DA4EB0D1ACB319') { return 'PSVR2.9' }
     if ($hash -eq $developmentHash) { return 'Development' }
     if (!$SkipUnrecognized) {
         throw "Unrecognized launcher at $Path ($hash). Select upstream 1.0.5, the PSVR2 release or its supported development launcher."

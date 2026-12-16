@@ -26,7 +26,7 @@ internal static class MvgaSetup {
         Lighting="Enabling MVGA deselects native VisualV here. Lighting affects all MVGA profiles.",
         Pattern="Original MVGA archive|*.zip";
 #endif
-    const string Release="9CA79A8292A032241C1BF5EED37A6E9010AA03530707C37576DA4EB0D1ACB319";
+    const string Release="4C8EE2FAFDE7CA37A214690AC1160465C5FAAC266D5C9D234C9309CCBD6DDA28";
     const string Stock="83469B72C10F2D35F9F6025C4E31C75AE7632E413165B46343749DE5A31FFF7C";
     public static readonly string Local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     public static readonly string Here=AppDomain.CurrentDomain.BaseDirectory;
@@ -70,7 +70,7 @@ internal static class MvgaSetup {
         var data=File.ReadAllBytes(path);
         string hash=Hash(data);
         if(hash==Stock){
-            if(explicitChoice)throw new InvalidOperationException("Upstream is active. Switch to PSVR2.9 and try again.");
+            if(explicitChoice)throw new InvalidOperationException("Upstream is active. Switch to PSVR2.10 and try again.");
             return false;
         }
         if(hash!=Release){
@@ -86,7 +86,7 @@ internal static class MvgaSetup {
                 if(!probe.GetManifestResourceNames().Contains("GtavxrSuite.Psvr2.gtavxr_native_openxr.dll") ||
                    probe.GetType("GtavxrSuite.Psvr2Release")==null)return false;
             }catch(BadImageFormatException){return false;}
-            var message="This is a custom build. Setup will run code from the launcher you selected. Continue only if you trust this build and it supports PSVR2.9 lighting.\n\n"+path+"\nSHA-256  "+hash;
+            var message="This is a custom build. Setup will run code from the launcher you selected. Continue only if you trust this build and it supports PSVR2.10 lighting.\n\n"+path+"\nSHA-256  "+hash;
             if(MessageBox.Show(message,Label,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return false;
 #endif
@@ -105,7 +105,7 @@ internal static class MvgaSetup {
         return true;
     }
     static bool Locate(){
-        const string hint="Select your PSVR2.9 GTAVXR.exe (the Target of your usual shortcut).";
+        const string hint="Select your PSVR2.10 GTAVXR.exe (the Target of your usual shortcut).";
         if(Launcher!=null){
             if(!Choose(Path.GetFullPath(Launcher),true))throw new InvalidDataException(hint);
             return true;
@@ -116,10 +116,10 @@ internal static class MvgaSetup {
         }
         if(Mode!="gui")throw new InvalidDataException(hint);
         for(;;){
-            var p=Browse(hint,"PSVR2.9 launcher|GTAVXR.exe");
+            var p=Browse(hint,"PSVR2.10 launcher|GTAVXR.exe");
             if(p==null)return false;
             if(Choose(p,true))return true;
-            MessageBox.Show("This is not the published PSVR2.9 launcher. Use the PSVR2.9 switcher first, or select a different installation.",Label);
+            MessageBox.Show("This is not the published PSVR2.10 launcher. Use the PSVR2.10 switcher first, or select a different installation.",Label);
         }
     }
     public static string Downloads(){

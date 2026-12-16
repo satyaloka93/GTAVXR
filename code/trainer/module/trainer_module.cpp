@@ -328,7 +328,19 @@ static bool graphicsSettingsPage(void*,Transport&m){
  using Configure=int (__cdecl*)(int);
  const auto configure=bridge ? reinterpret_cast<Configure>(GetProcAddress(bridge,"GtavxrCasSharpness1")) : nullptr;
  int value=configure ? configure(-1) : -1;
- const bool selected=m.add("CAS Sharpness",NumberRow,(value<0 ? std::string("Unavailable") : std::to_string(value)+"%").c_str(),-1,0,Psvr2Setting);
+ const auto filter=bridge ? reinterpret_cast<Configure>(GetProcAddress(bridge,"GtavxrWideSharpness1")) : nullptr;
+ const int wide=filter ? filter(-1) : -1;
+ const char* filters[]={"CAS","Wide","Wide+"};
+ if(wide>=0 && wide<3){
+  if(m.add("Sharpening Filter",ChoiceRow,filters[wide],-1,0,Psvr2Setting) &&
+     (m.event()==Left || m.event()==Right || m.event()==Accept)){
+   const int next=(wide+(m.event()==Left?2:1))%3;
+   if(filter(next)==next)m.rows.back().value=filters[next];
+   else showActionMessage("Could not save graphics settings.");
+  }
+  m.description("CAS sharpens fine detail. Wide adds local contrast. Wide+ also boosts larger details for a stronger effect.");
+ }
+ const bool selected=m.add(wide>=0 ? "Sharpness" : "CAS Sharpness",NumberRow,(value<0 ? std::string("Unavailable") : std::to_string(value)+"%").c_str(),-1,0,Psvr2Setting);
  m.description("Sharpens the world in both eyes after upscaling. Set to 0% to turn it off.");
  if(value>=0){
   if(selected && (m.event()==Left || m.event()==Right)){
@@ -338,6 +350,52 @@ static bool graphicsSettingsPage(void*,Transport&m){
    m.rows.back().value=std::to_string(value)+"%";
   }
   m.rows.back().slider=value*.01f;
+ }
+ const auto overlay=bridge ? reinterpret_cast<Configure>(GetProcAddress(bridge,"GtavxrPerformanceOverlay1")) : nullptr;
+ const int side=overlay ? overlay(-1) : -1;
+ if(side>=0 && side<=2){
+  const char* positions[]={"Off","Left","Right"};
+  if(m.add("Performance Overlay",ChoiceRow,positions[side],-1,0,Psvr2Setting) &&
+     (m.event()==Left || m.event()==Right || m.event()==Accept)){
+   const int next=(side+(m.event()==Left ? 2 : 1))%3;
+   if(overlay(next)==next)m.rows.back().value=positions[next];
+   else showActionMessage("Could not save performance overlay.");
+  }
+  m.description("Live app FPS, frame interval and sampled GPU time. DLSS+ includes both eyes and final output when batched.");
+ }
+ const auto batch=bridge ? reinterpret_cast<Configure>(GetProcAddress(bridge,"GtavxrStereoBatch1")) : nullptr;
+ const int enabled=batch ? batch(-1) : -1;
+ if(enabled>=0){
+  if(m.add("Stereo Batching",ChoiceRow,enabled?"On":"Off",-1,0,Psvr2Setting) &&
+     (m.event()==Left || m.event()==Right || m.event()==Accept)){
+   if(batch(1-enabled)==1-enabled)m.rows.back().value=enabled?"Off":"On";
+   else showActionMessage("Could not save stereo batching.");
+  }
+  m.description("Submit both eyes together during DLSS SR gameplay. Applies live. Turn off to compare. Skips neural rendering and cutscenes.");
+ }
+ using DlssSetting=int (__cdecl*)(int,int);
+ const auto dlss=bridge ? reinterpret_cast<DlssSetting>(GetProcAddress(bridge,"GtavxrDlssSetting1")) : nullptr;
+ if(dlss){
+  const char* levels[]={"Off","Quality","Balanced","Performance","Ultra Performance"};
+  const char* models[]={"Auto","J","K","L","M"};
+  for(int field=0;field<2;++field){
+   const int startup=dlss(field+2,-1);
+   int saved=dlss(field,-1);
+   if(startup<0 || startup>=5 || saved<0 || saved>=5)continue;
+   const auto labels=field?models:levels;
+   if(m.add(field?"DLSS Preset":"DLSS Super Resolution",ChoiceRow,labels[saved],-1,0,Psvr2Setting) &&
+      (m.event()==Left || m.event()==Right || m.event()==Accept)){
+    const int next=(saved+(m.event()==Left?4:1))%5;
+    const int result=dlss(field,next);
+    if(result==next)saved=next;
+    else showActionMessage(result==-2?"DLSS fallback active. Profile protected.":"Could not save DLSS settings.");
+   }
+   m.rows.back().value=std::string(labels[saved])+(saved!=startup?" *":"");
+   std::string help=std::string("At launch: ")+labels[startup]+". ";
+   help+=saved!=startup?"Restart GTA to apply. ":"Changes apply on restart. ";
+   help+=field?"Model request for SR only. Auto lets DLSS choose.":"Uses this profile's launcher level. Neural rendering is separate.";
+   m.description(help.c_str());
+  }
  }
  return true;
 }

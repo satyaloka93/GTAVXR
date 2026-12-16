@@ -21,12 +21,15 @@
 #include <vector>
 #include <functional>
 #include "eye_chain.h"
+#include "dlss_settings.h"
 #include "eye_chain_log.h"
 #include "ngx_iface.h"
 #include "eye_chain_cs_bytes.h"
 #include "eye_chain_vs_bytes.h"
 #include "eye_chain_ps_bytes.h"
 #include "eye_chain_cas_ps_bytes.h"
+#include "eye_chain_wide_ps_bytes.h"
+#include "eye_chain_wide_plus_ps_bytes.h"
 #include "cheeky_regen.h"
 
 namespace gx_chain {
@@ -80,7 +83,7 @@ struct BlitConstants { float src[4]; float srcSize[2]; float dstOrigin[2]; float
 
 class Blitter {
     ComPtr<ID3D11Device> device_; ComPtr<ID3DDeviceContextState> state_;
-    ComPtr<ID3D11VertexShader> vs_; ComPtr<ID3D11PixelShader> ps_, casPs_; ComPtr<ID3D11Buffer> constants_;
+    ComPtr<ID3D11VertexShader> vs_; ComPtr<ID3D11PixelShader> ps_, casPs_, widePs_, plusPs_; ComPtr<ID3D11Buffer> constants_;
     ComPtr<ID3D11SamplerState> sampler_; ComPtr<ID3D11RasterizerState> raster_; ComPtr<ID3D11DepthStencilState> depth_;
     struct Target { ID3D11Texture2D* texture; ComPtr<ID3D11RenderTargetView> view; bool linearize; };
     std::vector<Target> targets_;              // swapchain images live for the session; bounded cache
@@ -99,7 +102,7 @@ class Blitter {
     }
 public:
     bool ready() const { return ps_ != nullptr; }
-    void close() { targets_.clear(); scratch_.clear(); depth_.Reset(); raster_.Reset(); sampler_.Reset(); constants_.Reset(); casPs_.Reset(); ps_.Reset(); vs_.Reset(); state_.Reset(); device_.Reset(); }
+    void close() { targets_.clear(); scratch_.clear(); depth_.Reset(); raster_.Reset(); sampler_.Reset(); constants_.Reset(); plusPs_.Reset(); widePs_.Reset(); casPs_.Reset(); ps_.Reset(); vs_.Reset(); state_.Reset(); device_.Reset(); }
     void init(ID3D11Device* d)
     {
         if(ready()) return;
@@ -118,11 +121,22 @@ public:
     }
     // source rect (sx,sy,sw,sh of a srcW x srcH texture) -> target viewport (dx,dy,dw,dh); bilinear unless sizes match
     void draw(ID3D11DeviceContext* c, ID3D11Texture2D* t, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, ID3D11ShaderResourceView* src,
-              uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh, uint32_t srcW, uint32_t srcH, bool opaque, float sharpness = 0)
+              uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh, uint32_t srcW, uint32_t srcH, bool opaque, float sharpness = 0, int filter = 0)
     {
         Need(ready() && c && t && src && dw && dh && sw && sh, "blit_input");
-        if(sharpness > 0 && !casPs_)
-            Hr(device_->CreatePixelShader(GxChainCasPs, sizeof(GxChainCasPs), NULL, &casPs_), "cas_ps");
+        auto* shader = ps_.Get();
+        if(sharpness > 0) {
+            if(filter == 2) {
+                if(!plusPs_) Hr(device_->CreatePixelShader(GxChainWidePlusPs, sizeof(GxChainWidePlusPs), NULL, &plusPs_), "wide_plus_ps");
+                shader = plusPs_.Get();
+            } else if(filter == 1) {
+                if(!widePs_) Hr(device_->CreatePixelShader(GxChainWidePs, sizeof(GxChainWidePs), NULL, &widePs_), "wide_ps");
+                shader = widePs_.Get();
+            } else {
+                if(!casPs_) Hr(device_->CreatePixelShader(GxChainCasPs, sizeof(GxChainCasPs), NULL, &casPs_), "cas_ps");
+                shader = casPs_.Get();
+            }
+        }
         Target& x = target(t);
         BlitConstants k{{(float)sx, (float)sy, (float)sw, (float)sh}, {(float)srcW, (float)srcH}, {(float)dx, (float)dy}, {(float)dw, (float)dh},
                         (sw != dw || sh != dh ? 1u : 0u) | (x.linearize ? 2u : 0u) | (opaque ? 4u : 0u), sharpness};
@@ -134,7 +148,7 @@ public:
         c1->RSSetViewports(1, &v); c1->RSSetState(raster_.Get());
         ID3D11RenderTargetView* rtv = x.view.Get(); c1->OMSetRenderTargets(1, &rtv, NULL); c1->OMSetDepthStencilState(depth_.Get(), 0);
         c1->IASetInputLayout(NULL); c1->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        c1->VSSetShader(vs_.Get(), NULL, 0); c1->PSSetShader(sharpness > 0 ? casPs_.Get() : ps_.Get(), NULL, 0);
+        c1->VSSetShader(vs_.Get(), NULL, 0); c1->PSSetShader(shader, NULL, 0);
         ID3D11Buffer* cb = constants_.Get(); c1->PSSetConstantBuffers(0, 1, &cb);
         ID3D11SamplerState* sm = sampler_.Get(); c1->PSSetSamplers(0, 1, &sm); c1->PSSetShaderResources(0, 1, &src);
         c1->Draw(3, 0);
@@ -166,13 +180,13 @@ public:
     }
     // CopyResource / CopySubresourceRegion semantics into a target of another 8-bit family (RGBA swapchains, A2)
     void copy(ID3D11DeviceContext* c, ID3D11Texture2D* t, uint32_t dx, uint32_t dy, ID3D11Texture2D* s,
-              const D3D11_BOX* box, bool opaque = false, float sharpness = 0)
+              const D3D11_BOX* box, bool opaque = false, float sharpness = 0, int filter = 0)
     {
         D3D11_TEXTURE2D_DESC sd{}; s->GetDesc(&sd);
         const uint32_t sx = box ? box->left : 0, sy = box ? box->top : 0, sw = box ? box->right - box->left : sd.Width, sh = box ? box->bottom - box->top : sd.Height;
         Need(sx + sw <= sd.Width && sy + sh <= sd.Height, "copy_source_rect");
         ComPtr<ID3D11ShaderResourceView> view = readable(c, s);
-        draw(c, t, dx, dy, sw, sh, view.Get(), sx, sy, sw, sh, sd.Width, sd.Height, opaque, sharpness);
+        draw(c, t, dx, dy, sw, sh, view.Get(), sx, sy, sw, sh, sd.Width, sd.Height, opaque, sharpness, filter);
     }
 };
 
@@ -258,6 +272,7 @@ public:
     }
     void invalidate_history()
     {
+        left_.ready = false;
         for(auto& eye : eyes_) eye.history = eye.nrHistory = false;
         note_transition();
     }
@@ -272,6 +287,15 @@ public:
         pendingDepth_.Reset();
     }
     bool pending() const { return pendingSet_ || pendingDepth_; }
+    // Call after both results have returned to the D3D11 queue. Only the
+    // matching pair can provide occlusion tests for the current board.
+    ID3D11Texture2D* board_depth(unsigned i,uint64_t frame,uint64_t gen,float* jitter) const {
+        const auto& e=eyes_[i];
+        if(state_!=gx_eye_chain::CHAIN || !e.history || !frame ||
+           frame!=e.depthFrame || gen!=e.depthGen)return nullptr;
+        jitter[0]=e.depthJitter[0];jitter[1]=e.depthJitter[1];
+        return e.depth.Get();
+    }
     void prepare_regen(int mode,const gx_regen::Stereo& centers) {
         regen_.prepare(state_==gx_eye_chain::CHAIN ? mode : 0,centers,dev12_.Get(),queue_.Get(),sayer());
     }
@@ -282,22 +306,68 @@ public:
         s.ms_capture = (float)ms_[0]; s.ms_neural = (float)ms_[1]; s.ms_upscale = (float)ms_[2]; s.ms_return = (float)ms_[3];
         strncpy_s(s.reason, sizeof(s.reason), reason_.c_str(), _TRUNCATE);
     }
+    // Capture immediately into the existing private left-eye textures. No outstanding XR
+    // image, game resource, command list or cross-queue wait survives this call.
+    bool staged() const { return left_.ready; }
+    // Count completed GPU work for the existing 600-frame cadence report.
+    unsigned batchedPairs=0, singleEyes=0;
+    bool stage_left(ID3D11DeviceContext* c, uint64_t generation, ID3D11Texture2D* source)
+    {
+        if(!configured_ || state_!=gx_eye_chain::CHAIN || !srOn_ || nrWanted_ || timing ||
+           !pendingSet_ || !pendingDepth_ || !fresh_guides(0,generation)) return false;
+        Need(!staged(), "duplicate_staged_left");
+        try {
+            run(c,0,generation,source,nullptr,pendingDepth_.Get(),nullptr);
+            drop_pending();
+            return true;
+        } catch(const Error& x) {
+            fail(x);
+            return false;
+        }
+    }
+    void cancel_pair()
+    {
+        if(!staged()) return;
+        drop_pending();
+        invalidate_history();
+    }
     // world eye e: source = the game's render-size eye output, target = this eye's output-size swapchain image
     float sharpness = 0;
-    void present(ID3D11DeviceContext* c, unsigned e, uint64_t generation, ID3D11Texture2D* source, ID3D11Texture2D* target)
+    int filter = 0;
+    void present(ID3D11DeviceContext* c, unsigned e, uint64_t generation, ID3D11Texture2D* source, ID3D11Texture2D* target,
+                 ID3D11Texture2D* leftTarget = nullptr)
     {
+        Need(staged()==(leftTarget!=nullptr) && (!leftTarget || (e==1 && generation==left_.generation && target!=leftTarget)), "staged_pair_order");
         Need(configured_ && e < 2 && source && target, "present_input");
         const bool had = pendingSet_; pendingSet_ = false;
         ComPtr<ID3D11Resource> depth; depth.Swap(pendingDepth_);
-        if(state_ == gx_eye_chain::CHAIN && had && depth) {
+        left_.ready = false;
+        const bool match = !leftTarget || (!nrWanted_ && fresh_guides(1,generation));
+        if(state_ == gx_eye_chain::CHAIN && had && depth && match) {
             try {
-                run(c, e, generation, source, target, depth.Get());
+                run(c, e, generation, source, target, depth.Get(), leftTarget);
+                if(leftTarget) {
+                    ++batchedPairs;
+                    pairLog_.success(0,generation,true,false,sayer());
+                    if(!batchLogged_) { say("EYE_CHAIN stereo_batch=active sr_evaluations=2 submissions=1"); batchLogged_=true; }
+                } else ++singleEyes;
                 const bool nr = nrReady_ && nrWanted_ && eyes_[e].nrH;
                 pairLog_.success(e, generation, srOn_, nr, sayer());
                 return;
-            } catch(const Error& x) { fail(x); }
+            } catch(const Error& x) {
+                fail(x);
+                // A failed queue handoff makes the shared color unsafe to read on D3D11.
+                if(batchInFlight_) throw;
+            }
         }
-        pairLog_.fallback(e, generation, state_ != gx_eye_chain::CHAIN ? "blit_fallback" : had ? "missing_depth" : "missing_capture_inputs",
+        if(leftTarget) {
+            // The original game texture may already contain the right eye. Use the
+            // display-encoded private capture and give BOTH eyes the same fallback.
+            invalidate_history();
+            pairLog_.fallback(0,generation,"incomplete_batch",sayer());
+            plain(c,eyes_[0].color.Get(),leftTarget);
+        }
+        pairLog_.fallback(e, generation, state_ != gx_eye_chain::CHAIN ? "blit_fallback" : !match ? "batch_settings_or_guides" : had ? "missing_depth" : "missing_capture_inputs",
                           sayer());
         eyes_[e].history = false; eyes_[e].nrHistory = false;
         plain(c, source, target);
@@ -305,6 +375,7 @@ public:
     void close()
     {
         if(queue_ && fence12_ && event_) { const UINT64 v = ++value_; if(SUCCEEDED(queue_->Signal(fence12_.Get(), v))) wait(v, 2000); }
+        left_={}; batchLogged_=batchInFlight_=false;
         regen_.close();
         for(auto& e : eyes_) {
             if(e.srH && sr_.ready) sr_.release(e.srH); if(e.srP && sr_.ready) sr_.destroy(e.srP);
@@ -328,6 +399,8 @@ private:
         ComPtr<ID3D12Resource> color12, depth12, motion12, out12, nr12;
         void* srP = nullptr; void* srH = nullptr; void* nrP = nullptr; void* nrH = nullptr;
         bool history = false, nrHistory = false; LONGLONG last = 0;
+        uint64_t depthFrame{},depthGen{};
+        float depthJitter[2]{};
     };
     ComPtr<ID3D11Device> device_; ID3D11DeviceContext* context_ = nullptr; ComPtr<ID3D11Device5> dev5_; ComPtr<ID3D11DeviceContext4> ctx4_;
     ComPtr<ID3DDeviceContextState> captureState_; ComPtr<ID3D11ComputeShader> capture_; ComPtr<ID3D11Buffer> captureCb_;
@@ -336,6 +409,17 @@ private:
     ComPtr<ID3D12QueryHeap> qheap_; ComPtr<ID3D12Resource> rb_; UINT64 freq_ = 0; bool slotTimed_[kSlots] = {};
     // D3D11 side per slot: disjoint + capture start/end + return start/end (read without waiting when the slot comes back)
     struct Times11 { ComPtr<ID3D11Query> disjoint, t[4]; bool pending = false; } t11_[kSlots];
+    struct LeftInput {
+        CaptureConstants k{};
+        float dtMs=0;
+        uint64_t generation=0;
+        bool ready=false;
+    } left_;
+    bool batchLogged_=false, batchInFlight_=false;
+    bool fresh_guides(unsigned eye,uint64_t generation) const {
+        return pendingHas_ && pending_.eye==eye && pending_.generation==generation &&
+               pending_.render_width==rw_ && pending_.render_height==rh_;
+    }
     Forwarder sr_, nr_; Eye eyes_[2]; Blitter blit_;
     gx_regen::Effect regen_;
     GxEyeGuides pending_{}; ComPtr<ID3D11Resource> pendingDepth_; bool pendingSet_ = false, pendingHas_ = false;
@@ -358,7 +442,7 @@ private:
     {
         D3D11_TEXTURE2D_DESC s{}, t{}; source->GetDesc(&s); target->GetDesc(&t);
         ComPtr<ID3D11ShaderResourceView> view = blit_.readable(c, source);
-        blit_.draw(c, target, 0, 0, t.Width, t.Height, view.Get(), 0, 0, s.Width, s.Height, s.Width, s.Height, true, sharpness);
+        blit_.draw(c, target, 0, 0, t.Width, t.Height, view.Get(), 0, 0, s.Width, s.Height, s.Width, s.Height, true, sharpness, filter);
     }
     bool wait(UINT64 v, DWORD ms)
     {
@@ -407,16 +491,19 @@ private:
         { HANDLE h = NULL; Hr(dev12_->CreateSharedHandle(fence12_.Get(), NULL, GENERIC_ALL, NULL, &h), "shared_fence_handle");
           const HRESULT hr = dev5_->OpenSharedFence(h, IID_PPV_ARGS(&fence11_)); CloseHandle(h); Hr(hr, "shared_fence_open"); }
         event_ = CreateEventW(NULL, FALSE, FALSE, NULL); Need(event_ != NULL, "fence_event");
-        D3D12_QUERY_HEAP_DESC qh{}; qh.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qh.Count = kSlots * 3; Hr(dev12_->CreateQueryHeap(&qh, IID_PPV_ARGS(&qheap_)), "query_heap");
-        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK; D3D12_RESOURCE_DESC rd{}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = kSlots * 3 * 8; rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        Hr(dev12_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL, IID_PPV_ARGS(&rb_)), "query_readback");
-        Hr(queue_->GetTimestampFrequency(&freq_), "timestamp_frequency");
-        // D3D11 timestamps of the capture and return stages (developer readings): a missing query only leaves those ms at 0
-        for(auto& t : t11_) {
-            D3D11_QUERY_DESC qd11{}; qd11.Query = D3D11_QUERY_TIMESTAMP_DISJOINT; bool ok = SUCCEEDED(device_->CreateQuery(&qd11, &t.disjoint));
-            qd11.Query = D3D11_QUERY_TIMESTAMP; for(auto& q : t.t) ok = ok && SUCCEEDED(device_->CreateQuery(&qd11, &q));
-            if(!ok) { t.disjoint.Reset(); for(auto& q : t.t) q.Reset(); }
+        // Only diagnostic sessions read timestamps. Avoid allocating and resolving them in play mode.
+        if(timing) {
+            D3D12_QUERY_HEAP_DESC qh{}; qh.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qh.Count = kSlots * 3; Hr(dev12_->CreateQueryHeap(&qh, IID_PPV_ARGS(&qheap_)), "query_heap");
+            D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK; D3D12_RESOURCE_DESC rd{}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            rd.Width = kSlots * 3 * 8; rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            Hr(dev12_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL, IID_PPV_ARGS(&rb_)), "query_readback");
+            Hr(queue_->GetTimestampFrequency(&freq_), "timestamp_frequency");
+            // D3D11 timestamps of the capture and return stages (developer readings): a missing query only leaves those ms at 0
+            for(auto& t : t11_) {
+                D3D11_QUERY_DESC qd11{}; qd11.Query = D3D11_QUERY_TIMESTAMP_DISJOINT; bool ok = SUCCEEDED(device_->CreateQuery(&qd11, &t.disjoint));
+                qd11.Query = D3D11_QUERY_TIMESTAMP; for(auto& q : t.t) ok = ok && SUCCEEDED(device_->CreateQuery(&qd11, &q));
+                if(!ok) { t.disjoint.Reset(); for(auto& q : t.t) q.Reset(); }
+            }
         }
         // per-eye textures: inputs at render size; the output at swapchain size
         for(auto& e : eyes_) {
@@ -439,11 +526,14 @@ private:
             const int r = sr_.open(forwarderDir_ + L"\\nvngx.dll_gtavxr_sr.dll", dlssDir_ + L"\\nvngx_dlss.dll", 1);
             if(r) throw Error{r == 1 || r == 2 ? "sr_forwarder" : "sr_model", r};
             int n = sr_.init(0x47544158ull, dataDir_.c_str(), dev12_.Get()); if(!NgxGood(n)) throw Error{"sr_init", n};
+            const int model=gx_dlss::settings().model();
+            say(std::string("EYE_CHAIN sr_preset_request=")+gx_dlss::names[model]+" eyes=2");
             for(auto& e : eyes_) {
                 n = sr_.alloc(&e.srP); if(!NgxGood(n) || !e.srP) throw Error{"sr_alloc", n};
                 sr_.setU(e.srP, "Width", rw_); sr_.setU(e.srP, "Height", rh_); sr_.setU(e.srP, "OutWidth", ow_); sr_.setU(e.srP, "OutHeight", oh_);
                 sr_.setU(e.srP, "PerfQualityValue", gx_eye_chain::NgxSrQuality(upscale_)); sr_.setU(e.srP, "DLSS.Feature.Create.Flags", (1u << 1) | (1u << 3) | (1u << 6));  // MV low-res, depth inverted, auto exposure
                 sr_.setU(e.srP, "CreationNodeMask", 1); sr_.setU(e.srP, "VisibilityNodeMask", 1);
+                if(model)sr_.setU(e.srP,gx_dlss::keys[upscale_],gx_dlss::hint[model]);
                 n = sr_.create(list_.Get(), e.srP, &e.srH); if(!NgxGood(n) || !e.srH) throw Error{"sr_create", n};
                 submit_and_wait("sr_create_submit");
             }
@@ -490,7 +580,8 @@ private:
     static D3D12_RESOURCE_BARRIER uav(ID3D12Resource* r) { D3D12_RESOURCE_BARRIER x{}; x.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; x.UAV.pResource = r; return x; }
     void average(unsigned k, double ms) { ms_[k] = ms_[k] ? ms_[k] + (ms - ms_[k]) / 120.0 : ms; }
 
-    void run(ID3D11DeviceContext* c, unsigned eyeIndex, uint64_t generation, ID3D11Texture2D* source, ID3D11Texture2D* target, ID3D11Resource* depth)
+    void run(ID3D11DeviceContext* c, unsigned eyeIndex, uint64_t generation, ID3D11Texture2D* source, ID3D11Texture2D* target, ID3D11Resource* depth,
+             ID3D11Texture2D* leftTarget)
     {
         Eye& e = eyes_[eyeIndex];
         if(nrWanted_ && !nrTried_) open_nr_late();
@@ -504,7 +595,12 @@ private:
         ComPtr<ID3D11ShaderResourceView> colorS = blit_.readable(c, source), depthS;
         Hr(device_->CreateShaderResourceView(depthTexture.Get(), &dv, &depthS), "depth_srv");
         // history: fresh guides of this eye and pair, and no reset
-        const bool fresh = pendingHas_ && pending_.eye == eyeIndex && pending_.generation == generation && pending_.render_width == rw_ && pending_.render_height == rh_;
+        const bool fresh = fresh_guides(eyeIndex,generation);
+        e.depthFrame=fresh?pending_.frame:0;e.depthGen=generation;
+        if(fresh){
+            e.depthJitter[0]=pending_.jitter_px[0]/float(rw_);
+            e.depthJitter[1]=pending_.jitter_px[1]/float(rh_);
+        }
         const bool reset = !fresh || pending_.reset || !e.history;
         // History diagnostics: how often DLSS starts without history, and why (game reset = cut/jump/generation gap
         // decided by the game side; stale = guides not for this eye/pair/size). One line per 900 evaluations.
@@ -535,7 +631,8 @@ private:
         k.nearZeroMetres = nearZeroMetres_; k.nearMode = nearMode_;
         LARGE_INTEGER now; QueryPerformanceCounter(&now); LARGE_INTEGER f; QueryPerformanceFrequency(&f);
         const float dtMs = e.last ? (float)(1000.0 * (now.QuadPart - e.last) / f.QuadPart) : 11.1f; e.last = now.QuadPart;
-        const unsigned slot = submissions_++ % kSlots;
+        // A slot belongs to a submission, never to a deferred capture.
+        const unsigned slot = submissions_ % kSlots;
         // D3D11 capture / return ms (developer readings): this slot's previous result if the GPU already has it, never a wait
         Times11& t11 = t11_[slot];
         if(t11.pending) {
@@ -563,6 +660,11 @@ private:
             c1->ClearState();
         }
         if(time11) c->End(t11.t[1].Get());
+        if(!target) {
+            left_={k,dtMs,generation,true};
+            return;
+        }
+        ++submissions_;
         const UINT64 inputs = ++value_; Hr(ctx4_->Signal(fence11_.Get(), inputs), "capture_signal"); c->Flush();
 
         // 2. D3D12: NR (render size) -> SR (render -> output) into the shared output
@@ -576,6 +678,41 @@ private:
         }
         Hr(alloc_[slot]->Reset(), "allocator_reset"); Hr(list_->Reset(alloc_[slot].Get(), NULL), "list_reset");
         const bool nrRun = nrReady_ && nrWanted_ && e.nrH;
+        if(leftTarget) record(eyes_[0],left_.k,left_.dtMs,slot,false);
+        record(e,k,dtMs,slot,nrRun);
+        if(timing) list_->ResolveQueryData(qheap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 3, 3, rb_.Get(), slot * 24);
+        Hr(list_->Close(), "list_close");
+        // GPU-side waits only; the D3D11 wait below is issued after this submission was accepted (a removed D3D12 device
+        // completes its fences, so the game's queue is never left waiting on a value nobody will signal)
+        Hr(queue_->Wait(fence12_.Get(), inputs), "queue_wait");
+        batchInFlight_ = leftTarget!=nullptr;
+        ID3D12CommandList* l[] = {list_.Get()}; queue_->ExecuteCommandLists(1, l);
+        if(!leftTarget) regen_.apply(eyeIndex,e.out12.Get(),sayer());
+        const UINT64 done = ++value_; Hr(queue_->Signal(fence12_.Get(), done), "queue_signal"); slotValue_[slot] = done; slotTimed_[slot] = timing;
+        Hr(dev12_->GetDeviceRemovedReason(), "d3d12_removed");
+        e.history = true; if(nrRun) e.nrHistory = true;
+
+        // 3. D3D11: wait on the GPU, draw the output into the swapchain image (exact when sizes match, else bilinear)
+        Hr(ctx4_->Wait(fence11_.Get(), done), "return_wait");
+        batchInFlight_ = false;
+        if(time11) c->End(t11.t[2].Get());
+        if(leftTarget) {
+            eyes_[0].history = true;
+            draw_result(c,eyes_[0],leftTarget);
+        }
+        draw_result(c,e,target);
+        if(time11) { c->End(t11.t[3].Get()); c->End(t11.disjoint.Get()); disjointEnd.q = nullptr; t11.pending = true; }
+    }
+    void draw_result(ID3D11DeviceContext* c, Eye& e, ID3D11Texture2D* target)
+    {
+        D3D11_TEXTURE2D_DESC t{}; target->GetDesc(&t);
+        blit_.draw(c, target, 0, 0, t.Width, t.Height, e.outS.Get(), 0, 0, ow_, oh_, ow_, oh_, true, sharpness, filter);
+    }
+    // Independent NGX handles, inputs, jitter and history. The two evaluations may
+    // share a command list, but never use the other eye's guides.
+    void record(Eye& e, const CaptureConstants& k, float dtMs, unsigned slot, bool nrRun)
+    {
+        const bool reset=k.reset!=0;
         {
             D3D12_RESOURCE_BARRIER b[4] = {transition(e.color12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
                                            transition(e.depth12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
@@ -583,7 +720,7 @@ private:
                                            transition(e.out12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
             list_->ResourceBarrier(4, b);
         }
-        list_->EndQuery(qheap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 3 + 0);
+        if(timing) list_->EndQuery(qheap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 3 + 0);
         ID3D12Resource* srInput = e.color12.Get();
         if(nrRun) {
             ID3D12Resource* nrOut = srOn_ ? e.nr12.Get() : e.out12.Get();
@@ -610,10 +747,10 @@ private:
             if(srOn_) { D3D12_RESOURCE_BARRIER b = transition(e.nr12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); list_->ResourceBarrier(1, &b); }
             srInput = e.nr12.Get();
         }
-        list_->EndQuery(qheap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 3 + 1);
+        if(timing) list_->EndQuery(qheap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 3 + 1);
         if(srOn_) {
             sr_.setR(e.srP, "Color", srInput); sr_.setR(e.srP, "Output", e.out12.Get()); sr_.setR(e.srP, "Depth", e.depth12.Get()); sr_.setR(e.srP, "MotionVectors", e.motion12.Get());
-            const float jx = fresh ? jitterSign * pending_.jitter_px[0] : 0.f, jy = fresh ? jitterSign * pending_.jitter_px[1] : 0.f;
+            const float jx = jitterSign * k.jitter[0], jy = jitterSign * k.jitter[1];
             sr_.setF(e.srP, "Jitter.Offset.X", jx); sr_.setF(e.srP, "Jitter.Offset.Y", jy); sr_.setF(e.srP, "MV.Scale.X", motionScale); sr_.setF(e.srP, "MV.Scale.Y", motionScale);
             sr_.setU(e.srP, "Reset", reset ? 1 : 0); sr_.setU(e.srP, "DLSS.Render.Subrect.Dimensions.Width", rw_); sr_.setU(e.srP, "DLSS.Render.Subrect.Dimensions.Height", rh_);
             sr_.setF(e.srP, "FrameTimeDeltaInMsec", dtMs); sr_.setF(e.srP, "Sharpness", 0.0f);
@@ -627,7 +764,7 @@ private:
             for(auto& x : b) { const auto t = x.Transition.StateBefore; x.Transition.StateBefore = x.Transition.StateAfter; x.Transition.StateAfter = t; }
             list_->ResourceBarrier(2, b);
         }
-        list_->EndQuery(qheap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 3 + 2);
+        if(timing) list_->EndQuery(qheap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 3 + 2);
         {
             D3D12_RESOURCE_BARRIER b[4] = {transition(e.color12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
                                            transition(e.depth12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
@@ -635,23 +772,6 @@ private:
                                            transition(e.out12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)};
             list_->ResourceBarrier(4, b);
         }
-        list_->ResolveQueryData(qheap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 3, 3, rb_.Get(), slot * 24);
-        Hr(list_->Close(), "list_close");
-        // GPU-side waits only; the D3D11 wait below is issued after this submission was accepted (a removed D3D12 device
-        // completes its fences, so the game's queue is never left waiting on a value nobody will signal)
-        Hr(queue_->Wait(fence12_.Get(), inputs), "queue_wait");
-        ID3D12CommandList* l[] = {list_.Get()}; queue_->ExecuteCommandLists(1, l);
-        regen_.apply(eyeIndex,e.out12.Get(),sayer());
-        const UINT64 done = ++value_; Hr(queue_->Signal(fence12_.Get(), done), "queue_signal"); slotValue_[slot] = done; slotTimed_[slot] = timing;
-        Hr(dev12_->GetDeviceRemovedReason(), "d3d12_removed");
-        e.history = true; if(nrRun) e.nrHistory = true;
-
-        // 3. D3D11: wait on the GPU, draw the output into the swapchain image (exact when sizes match, else bilinear)
-        Hr(ctx4_->Wait(fence11_.Get(), done), "return_wait");
-        if(time11) c->End(t11.t[2].Get());
-        D3D11_TEXTURE2D_DESC t{}; target->GetDesc(&t);
-        blit_.draw(c, target, 0, 0, t.Width, t.Height, e.outS.Get(), 0, 0, ow_, oh_, ow_, oh_, true, sharpness);
-        if(time11) { c->End(t11.t[3].Get()); c->End(t11.disjoint.Get()); disjointEnd.q = nullptr; t11.pending = true; }
     }
 };
 
