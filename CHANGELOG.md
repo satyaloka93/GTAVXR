@@ -6,7 +6,7 @@
 - Added per-profile DLSS Super Resolution and model preset controls in Trainer. Restart GTA to apply either change.
 - Enabled stereo batching for compatible DLSS gameplay. Each eye keeps its own image and history. The new Graphics toggle takes effect immediately.
 - Added a live performance overlay and separate timing reports for gameplay, the wheel and Trainer.
-- Added a stereo correction for heist planning boards. Synthetic stereo tests passed. Headset confirmation at the Jewel Store briefing is pending.
+- Added a stereo correction for heist planning boards. The player confirmed that the first Jewel Store briefing now shows the artwork in both eyes on PSVR2 via SteamVR.
 - Added direct PSVR2.9 upgrades to the standalone setup and portable switcher. Rebuilt both optional graphics installers.
 
 ## 1.0.5-psvr2.9
