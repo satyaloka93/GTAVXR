@@ -101,6 +101,19 @@
             opticFov=scopeOptics[(steadyMask&1u)?0:1].halfAngle*(360./3.141592653589793);
             if(scopeSupport>=0)steadyMask|=1u<<scopeSupport;
         }
+        gx_scope_scene::scene.present(world && steadyEligible,scopePanel.active && steadyEligible,GetTickCount64(),scopeZoom);
+        if((scopePanel.active!=nativeScope) && scopeSceneReports<160 && steadyEligible){
+            ++scopeSceneReports;
+            if(!scopePanel.active && steamVrInput){
+                const auto& copy=steamScopeCopy;
+                log("SCOPE_COPY cumulative_frames="+std::to_string(copy.frames)+
+                    " mean_ms="+std::to_string(copy.frames?copy.totalMs/copy.frames:0.)+
+                    " peak_ms="+std::to_string(copy.peakMs)+" timeouts="+std::to_string(copy.timeouts)+
+                    " failures="+std::to_string(copy.failures));
+            }
+            log("SCOPE_SCENE frame="+std::to_string(frame)+" live="+std::to_string(scopePanel.active)+
+                " entry_delta_deg="+std::to_string(gx_scope_scene::scene.entryDegrees.load()));
+        }
         note_scope_frame(scopePanel.active,steadyEligible?steadyMask:0u,opticFov,timing.predictedDisplayTime);
         if(haveSubtitles)layers[count++]=reinterpret_cast<const XrCompositionLayerBaseHeader*>(&subtitles);
         XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};ei.displayTime=timing.predictedDisplayTime;ei.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_OPAQUE;ei.layerCount=count;ei.layers=submit?layers:nullptr;

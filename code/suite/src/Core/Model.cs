@@ -114,6 +114,7 @@ namespace GtavxrSuite {
         public bool IsCard(){return built_key==null&&(source==null||source.option_of==null);}
         public bool WorksWith(VersionManifest v){
             if(!loadable||v==null)return false;
+            if(kind=="visualv-native")return Psvr2Release.VisualvAvailable(this,v);
             if(kind=="mvga-native")return v.mvga=="switch"||v.mvga=="required";
             if(kind=="content-native"||kind=="content-source")return v.content=="profile";
             // 2.4.3: a ScriptHookVDotNet 3 mod needs a version whose script host brings the v3 API (scripthost/ScriptHookVDotNet3.dll)

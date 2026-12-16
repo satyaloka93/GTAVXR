@@ -4,18 +4,17 @@ GTAVXR runs on PSVR2 with the PC adapter through **SteamVR's OpenXR runtime**. I
 
 ## Switch between upstream 1.0.5 and the PSVR2 port
 
-1. Close GTA and the Suite. For a fresh installation, extract the PSVR2.8 ZIP and run **Install-GTAVXR.bat**. [Installation guide](releases/PSVR2.8.md)
-2. Extract the fork's release ZIP beside the `GTAVXR.exe` you normally open. Double-click **Switch-GTAVXR.bat** and choose **1. Use PSVR2 port**. The switcher shows the exact launcher path and active build before you choose. [Download the PSVR2 switcher](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.8)
-3. Start SteamVR and open your usual GTAVXR shortcut. Use your existing Suite profile and select **Play**. The matching rider loads automatically.
-4. To go back, close GTA and the Suite, run the same switcher and choose **2. Restore upstream 1.0.5**. Keep the verified `GTAVXR.upstream-1.0.5.exe.bak` beside your launcher.
+1. Close GTA and Suite. [Download PSVR2.9](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.9) and run **GTAVXR-PSVR2.9-Setup.exe**. Choose **1** to install or upgrade or **4** to choose an existing launcher. The full ZIP also includes the BAT switcher and optional graphics installers.
+2. Open the verified launcher and use your existing profile. [Setup, VisualV, MVGA and troubleshooting](releases/PSVR2.9.md)
+3. To switch back, disable fork-specific profile mods, close GTA and Suite, then choose **2** in setup. Keep the verified upstream backup beside the launcher.
 
 The switcher updates one launcher. The port stages its bridge and trainer in a separate runtime folder in the Suite library. It stages the rider for the session and creates zero profile mod entries. Both modes share your ordinary profile, story saves and graphics preferences. If you installed an earlier development bridge or rider manually, restore your original 1.0.5 runtime and disable that rider for a stock comparison.
 
-The PSVR2.8 switcher can upgrade public PSVR2.1 through PSVR2.7 directly. You can also select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
+The PSVR2.9 switcher can upgrade public PSVR2.1 through PSVR2.8 directly. You can also select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
 
 If you see an error for `GTAVXR_SourceBaseline.exe` in the GTA V Legacy folder, close the switcher and open the properties of your usual GTAVXR shortcut. Use its **Target** ending in `GTAVXR.exe`. The standard target is `%LOCALAPPDATA%\Programs\GTAVXR\GTAVXR.exe`. PSVR2.7 may have remembered the mistaken path. Delete `launcher-path.local.txt` beside `Switch-GTAVXR.ps1` to clear that selection, or supply the correct target explicitly.
 
-For a custom location, pass the launcher explicitly, for example `Switch-GTAVXR.bat -Mode Port -Launcher "D:\VR\GTAVXR.exe"`. The other modes are `Upstream` and `Status`. When run without a path, the switcher looks beside the script, then at the last file-picker selection, then in the standard installed launcher folder, then opens a file picker.
+For a custom location, pass the launcher explicitly, for example `Switch-GTAVXR.bat -Mode Port -Launcher "D:\VR\GTAVXR.exe"`. The other modes are `Upstream` and `Status`. When run without a path, the switcher checks the saved selection, the script folder, the usual installation and the desktop shortcut before prompting.
 
 **Optional CheekyFoveatedDLSS (eye-tracked foveated DLSS):**
 
@@ -52,6 +51,7 @@ The startup log line `XR_INPUT_BOUND` lists exactly what SteamVR bound to each a
 | GTA pause menu (map, settings) | VR menu → **Game Menu** |
 | Recenter | VR menu → **Recenter** |
 | Menu navigation | Stick to move, **Cross** to select, **Circle** to go back |
+| Mission Completed | Press **right Cross** to continue or **left Square** to expand the results. On Quest, use **right A** and **left X** respectively. |
 | Move / turn | Left stick / right stick. On foot, push the left stick fully forward to sprint. Ease back for normal analog movement. |
 | Jump / vault on foot | Press **Cross** on the right controller. In menus, right **Cross** confirms. Left **Square** also jumps with the default layout. |
 | **D-pad** | **Touch Triangle (don't click) + push the right stick** (Up = phone in GTA). Turning is blocked while you touch Triangle. |
@@ -99,6 +99,16 @@ Use cockpit view. The bundled rider reads the left and right grip bones on the c
 Bring each controller near its side of the handlebar and tap its grip button (L1 or R1). Bring the controller within 15 cm of the corresponding grip marker. GTA’s riding animation takes over that hand when it latches. The free hand follows your controller within reach of its animated shoulder. The companion measures the rider’s arm length from a bent elbow. Tap that button again to free the hand. With both hands attached, hold your normal riding position for a quarter second to establish straight ahead. Bringing the right hand back relative to the left steers right. At the default sensitivity, for maximum steering move each hand about 5 cm in opposite directions. Moving both hands together lets you shift your body while riding straight. With one hand attached you can steer with the stick.
 
 Open **VR Menu → Trainer → Settings → Bike & Vehicle Settings** for riding controls. **Take Test Picture (10s)** is on the main Settings page. Close Trainer and look at the problem. Both eye images save in the current Suite session’s `native/activation-*` folder. The matching text file records the vehicle model or on-foot state, equipped and selected weapon names and hashes, and any recently confirmed support hand.
+
+### Reporting slow steering or low FPS
+
+1. In a car, on a motorcycle, or on a bicycle, open **VR Menu → Trainer → Settings → Driving Diagnostics (30s)**. Close Trainer and reproduce the issue. You can also start just before getting in.
+2. If it helps, reopen Settings and select the same row during the countdown to mark the moment. The timer keeps running. Wait for the save message before exiting.
+3. Send the single `driving-*.csv` in the current Suite session’s `native` folder. Mention when the problem started and whether you used a physical wheel. The trace contains no screenshots, audio or world coordinates.
+
+The file identifies the reported headset, OpenXR runtime, controller profiles, selected controller path, vehicle model and driver status. A runtime can emulate a different controller profile. Use the headset and controller path together. A grip mask of 1 means left, 2 right and 3 both. Compare the measured hand angles or handlebar displacement, steering command, pad and observed vehicle steering. Direct car steering can send a zero pad value. Game observations repeat between script updates, so check their age and vehicle ID. Handlebar smoothing can normally produce a temporary difference between target and command.
+
+Each row represents a completed world stereo pair. `frame_ms` measures time since the previous pair. `xr_period_hz` is the rate implied by OpenXR’s predicted frame period. `pairs_per_s` stays zero until the first complete interval. A `slow_pair` spans over 1.5 predicted periods. This measures the app’s submission cadence and cannot account for compositor or wireless streaming loss. The last line reports queue drops and completion. For a local summary, run `python tools/psvr2-release/summarize-driving.py path-to-file.csv` from the source tree.
 
 | Setting | Effect |
 | --- | --- |

@@ -24,12 +24,15 @@ inline Quaternion toward(Quaternion a,Quaternion b,double fraction){
 }
 inline double angle(Quaternion delta){return 2*std::acos(std::clamp(std::abs(delta.w),0.,1.));}
 // Scale angular travel. An exponential filter alone returns to full travel during a hold.
-inline Quaternion scopedTurn(Quaternion previous,Quaternion current,Quaternion sight,double zoom){
-    Quaternion delta=unit(gx_wrist::multiply(current,inverse(previous)));
-    if(angle(delta)>.21)return current;
-    Quaternion adjusted=unit(gx_wrist::multiply(toward({},delta,1-.58*zoom),sight));
+inline Quaternion scopedTurn(Quaternion current,Quaternion entry,double zoom){
+    // Compute from the rifle's entry orientation, so returning to the original
+    // sight line returns the camera there after any sequence of pans.
+    Quaternion adjusted=toward(entry,current,1-.58*zoom);
     const double error=angle(unit(gx_wrist::multiply(current,inverse(adjusted))));
-    return error>.21 ? toward(current,adjusted,.21/error) : adjusted;
+    // Keep small precision corrections slow, but keep the sight within 1.25
+    // degrees of the rifle on a longer pan. The old allowance was 12 degrees.
+    constexpr double limit=1.25*3.141592653589793/180.;
+    return error>limit ? toward(current,adjusted,limit/error) : adjusted;
 }
 struct SupportLine {
     int hand=-1;
@@ -44,7 +47,7 @@ struct SupportLine {
         Quaternion change=unit({direction.y*v.z-direction.z*v.y,direction.z*v.x-direction.x*v.z,
                                 direction.x*v.y-direction.y*v.x,1+dot});
         Quaternion next=unit(gx_wrist::multiply(change,physical));
-        sight=scopedTurn(physical,next,sight,zoom);
+        sight=scopedTurn(next,{},zoom);
         physical=next;direction=v;
         Quaternion correction=gx_wrist::multiply(sight,inverse(physical));
         v=gx_wrist::multiply(gx_wrist::multiply(correction,v),inverse(correction));
@@ -53,39 +56,77 @@ struct SupportLine {
 };
 
 struct Hand {
-    GxPose raw{},steady{};
-    Quaternion filtered{};
+    GxPose raw{},steady{},precision{};
+    Quaternion filtered{},entry{};
     int64_t time=0;
-    void sample(const GxPose& input,int64_t t,double zoom){
+    // Share the response between both hands. Unequal lag when translating
+    // the controllers changes the apparent angle even if the wrists are steady.
+    double nativeMotion(const GxPose& input)const{
+        if(!time)return 0.;
+        const double dx=input.x-steady.x,dy=input.y-steady.y,dz=input.z-steady.z;
+        const double turn=angle(unit(gx_wrist::multiply(rotation(input),inverse(filtered))));
+        const double fraction=std::clamp(std::max((std::sqrt(dx*dx+dy*dy+dz*dz)-.008)/.055,
+                                                   (turn-.016)/.104),0.,1.);
+        return fraction*fraction*(3-2*fraction);
+    }
+    void sample(const GxPose& input,int64_t t,double zoom,bool native=false,double pairMotion=-1.){
         if(time==t && t>0)return;
-        const double dt=double(t-time)*1e-9;
-        if(!time || dt<=0 || dt>.10){
-            raw=steady=input;filtered=rotation(input);time=t;return;
+        double dt=double(t-time)*1e-9;
+        if(!time || dt<=0 || dt>(native?.30:.10)){
+            raw=steady=precision=input;filtered=entry=rotation(input);time=t;return;
         }
+        // One sample after a stall is still one observation. Do not
+        // integrate a single noisy controller sample over all missed frames.
+        if(native)dt=std::min(dt,.025);
         raw=input;time=t;
         const Quaternion current=unit(rotation(raw));
-        const double change=angle(unit(gx_wrist::multiply(current,inverse(filtered))));
-        const double dx=raw.x-steady.x,dy=raw.y-steady.y,dz=raw.z-steady.z;
-        const double rest=1-std::exp(-dt*(32.-20.*zoom));
-        const auto gain=[rest](double ratio){
-            double x=std::clamp(ratio,0.,1.);
-            return rest+(1-rest)*x*x*(3-2*x);
-        };
-        const double b=gain((std::sqrt(dx*dx+dy*dy+dz*dz)-.003)/.037);
-        steady.x+=b*dx;steady.y+=b*dy;steady.z+=b*dz;
-        const Quaternion next=toward(filtered,current,gain((change-.006)/.064));
-        const Quaternion result=scopedTurn(filtered,next,rotation(steady),zoom);
+        // Two identical poles give a gradual start and stop. Use display
+        // time for both stages so that 72, 90 and 120 Hz feel consistent.
+        double positionMotion=0.,turnMotion=0.,precisionWeight,decay;
+        if(native){
+            const double tight=std::clamp((zoom-.60)/.40,0.,1.);
+            const double movement=pairMotion>=0 ? pairMotion : nativeMotion(input);
+            // Delay only the transition to fast following. Stationary noise,
+            // the release tail and a large intentional sweep keep their timing.
+            const double travel=movement*(.66+.34*movement);
+            const double tau=(.060+.045*tight)*(1-travel)+.010*travel;
+            precisionWeight=decay=std::exp(-dt/tau)*(1-travel*travel);
+        }else{
+            const double change=angle(unit(gx_wrist::multiply(current,inverse(filtered))));
+            const double dx=raw.x-steady.x,dy=raw.y-steady.y,dz=raw.z-steady.z;
+            const auto motion=[](double ratio){
+                double x=std::clamp(ratio,0.,1.);
+                return x*x*(3-2*x);
+            };
+            positionMotion=motion((std::sqrt(dx*dx+dy*dy+dz*dz)-(.003+.004*zoom))/(.037+.009*zoom));
+            turnMotion=motion((change-(.006+.009*zoom))/(.064+.036*zoom));
+            precisionWeight=zoom>0 ? std::exp(-dt*8./(zoom*zoom)) : 0.;
+            decay=std::exp(-dt*(32.-27.*zoom));
+        }
+        const double positionGain=1-precisionWeight*(1-positionMotion);
+        precision.x+=positionGain*(raw.x-precision.x);
+        precision.y+=positionGain*(raw.y-precision.y);
+        precision.z+=positionGain*(raw.z-precision.z);
+        const Quaternion smooth=toward(rotation(precision),current,1-precisionWeight*(1-turnMotion));
+        precision.qx=smooth.x;precision.qy=smooth.y;precision.qz=smooth.z;precision.qw=smooth.w;
+        const double b=1-decay*(1-positionMotion);
+        steady.x+=b*(precision.x-steady.x);
+        steady.y+=b*(precision.y-steady.y);
+        steady.z+=b*(precision.z-steady.z);
+        const Quaternion next=toward(filtered,smooth,1-decay*(1-turnMotion));
+        if(angle(unit(gx_wrist::multiply(next,inverse(filtered))))>.21)entry=next;
+        const Quaternion result=native ? next : scopedTurn(next,entry,zoom);
         filtered=next;
         steady.qx=result.x;steady.qy=result.y;steady.qz=result.z;steady.qw=result.w;
     }
-    GxPose aim(const GxPose& p) const {
+    GxPose aim(const GxPose& p,const GxPose& corrected) const {
         // Apply the grip's rigid correction to the runtime's separate aim space.
         // This preserves the device-specific aim-to-grip offset and angle.
-        Quaternion delta=gx_wrist::multiply(rotation(steady),{-raw.qx,-raw.qy,-raw.qz,raw.qw});
+        Quaternion delta=gx_wrist::multiply(rotation(corrected),{-raw.qx,-raw.qy,-raw.qz,raw.qw});
         Quaternion q=gx_wrist::multiply(delta,rotation(p));
         Quaternion offset=gx_wrist::multiply(gx_wrist::multiply(delta,{p.x-raw.x,p.y-raw.y,p.z-raw.z,0}),
                                                {-delta.x,-delta.y,-delta.z,delta.w});
-        return {steady.x+offset.x,steady.y+offset.y,steady.z+offset.z,q.x,q.y,q.z,q.w};
+        return {corrected.x+offset.x,corrected.y+offset.y,corrected.z+offset.z,q.x,q.y,q.z,q.w};
     }
 };
 

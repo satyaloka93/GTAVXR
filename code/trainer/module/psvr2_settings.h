@@ -92,6 +92,21 @@ public:
             }
         }
         m.description("Save both headset views to the current Suite session after 10 seconds.");
+        const auto trace=bridge ? reinterpret_cast<Request>(GetProcAddress(bridge,"GtavxrDrivingTrace1")) : nullptr;
+        const int seconds=trace ? trace(0) : 0;
+        char timer[32]="";
+        if(!trace)strcpy_s(timer,"Unavailable");
+        else if(seconds>0)sprintf_s(timer,"%d s - Mark",seconds);
+        else if(seconds==-1)strcpy_s(timer,"Saved");
+        else if(seconds==-2)strcpy_s(timer,"Failed");
+        else if(seconds==-3)strcpy_s(timer,"No vehicle");
+        if(m.add("Driving Diagnostics (30s)",ActionRow,timer,-1,0,Psvr2Setting) && m.event()==Accept){
+            if(!trace)tw::notify("Driving diagnostics require the matching OpenXR bridge.");
+            else if(seconds>0){trace(2);tw::notify("Marked this moment in the driving log.");}
+            else if(trace(1)>0)tw::notify("Recording for 30 seconds. Close Trainer and reproduce the problem.");
+            else tw::notify("Could not start driving diagnostics.");
+        }
+        m.description("Record steering, grip, tracking and vehicle response in the session's driving CSV. Select again to mark a problem.");
     }
 private:
     int seat_=-1, grip_=-1, bars_=-1;

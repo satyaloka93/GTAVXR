@@ -6,8 +6,8 @@ if(Test-Path -LiteralPath $root){throw 'Use a fresh test directory.'}
 $exe=Join-Path $root 'GTAVXR.exe'
 $backup=Join-Path $root 'GTAVXR.upstream-1.0.5.exe.bak'
 $script=Join-Path $Package 'Switch-GTAVXR.ps1'
-$release=Get-Content -Raw (Join-Path $Package 'release.json') | ConvertFrom-Json
-function CheckHash($expected){if((Get-FileHash $exe).Hash -ne $expected){throw 'Unexpected active launcher.'}}
+$release=Get-Content -Raw -LiteralPath (Join-Path $Package 'release.json') | ConvertFrom-Json
+function CheckHash($expected){if((Get-FileHash -LiteralPath $exe).Hash -ne $expected){throw 'Unexpected active launcher.'}}
 Copy-Item -LiteralPath $Upstream -Destination $exe
 foreach($mode in @('Port','Port','Status','Upstream','Upstream','Port')){
     & $script -Launcher $exe -Mode $mode
@@ -21,11 +21,11 @@ if($LASTEXITCODE){throw 'Test harness compilation failed.'}
 if($LASTEXITCODE){throw 'Port session checks failed.'}
 $freshLauncher=Join-Path $root 'clean install\GTAVXR.exe'
 & $script -Mode Install -Launcher $freshLauncher -UpstreamSource $Upstream
-if((Get-FileHash $freshLauncher).Hash -ne $release.port){throw 'Fresh installation mismatch.'}
+if((Get-FileHash -LiteralPath $freshLauncher).Hash -ne $release.port){throw 'Fresh installation mismatch.'}
 & $script -Mode Upstream -Launcher $freshLauncher
-if((Get-FileHash $freshLauncher).Hash -ne $release.upstream){throw 'Fresh installation rollback mismatch.'}
+if((Get-FileHash -LiteralPath $freshLauncher).Hash -ne $release.upstream){throw 'Fresh installation rollback mismatch.'}
 & $script -Mode Install -Launcher $freshLauncher
-if((Get-FileHash $freshLauncher).Hash -ne $release.port){throw 'Automatic reinstall mismatch.'}
+if((Get-FileHash -LiteralPath $freshLauncher).Hash -ne $release.port){throw 'Automatic reinstall mismatch.'}
 Write-Host 'PASS clean install, rollback and automatic reinstall.'
 $goodBackup=$backup+'.saved'
 [IO.File]::Move($backup,$goodBackup)
@@ -39,7 +39,7 @@ CheckHash $release.port
 & $script -Launcher $exe -Mode Upstream
 CheckHash $release.upstream
 [IO.File]::WriteAllText($exe,'unknown build')
-$unknown=(Get-FileHash $exe).Hash
+$unknown=(Get-FileHash -LiteralPath $exe).Hash
 $refused=$false
 try {& $script -Launcher $exe -Mode Port} catch {$refused=$true}
 if(!$refused){throw 'Unknown launcher was accepted.'}
@@ -109,14 +109,14 @@ if ($DevelopmentLauncher) {
     [void][IO.Directory]::CreateDirectory($dir)
     $exe=Join-Path $dir 'GTAVXR.exe'
     Copy-Item -LiteralPath $DevelopmentLauncher -Destination $exe
-    $development=(Get-FileHash $exe).Hash
+    $development=(Get-FileHash -LiteralPath $exe).Hash
     $refused=$false
     try { & $script -Launcher $exe -Mode Upstream -UpstreamSource $DevelopmentLauncher } catch { $refused=$true }
     if (!$refused) {throw 'Invalid upstream source accepted.'}
     CheckHash $development
     & $script -Launcher $exe -Mode Upstream -UpstreamSource $Upstream
     CheckHash $release.upstream
-    if ((Get-FileHash (Join-Path $dir 'GTAVXR.development-11B04AB4.exe.bak')).Hash -ne $development) {throw 'Original development copy was lost.'}
+    if ((Get-FileHash -LiteralPath (Join-Path $dir 'GTAVXR.development-11B04AB4.exe.bak')).Hash -ne $development) {throw 'Original development copy was lost.'}
     & $script -Launcher $exe -Mode Port
     CheckHash $release.port
     & $script -Launcher $exe -Mode Upstream

@@ -105,8 +105,8 @@ class TestPortSession {
             Check(vars["GTAVXR_SCRIPTS_PATH"]==r.scripts_host && File.Exists(Path.Combine(r.scripts_host,"ScriptHookVDotNet3.dll")),"script host session");
             Check(vars["GTAVXR_DLSS_DIR"]==r.dlss_dir && vars["CHEEKY_OPENXR_LAYER_DISABLE"]=="1","launch environment");
             string bridge=vars["GTAVXR_BRIDGE_PATH"], folder=Path.GetDirectoryName(bridge);
-            Check(SafeFs.Hash(bridge)=="D25C3A7F8BED833F666E696A328D0B94551E5A7CA4148E0E5677B23F168AC6D7","bridge");
-            Check(SafeFs.Hash(Path.Combine(folder,Trainer))=="25A3DADF0BB524DF7353F3F1FFB4E93AB8947477438CBC74DFBBF7B546491B8F","trainer");
+            Check(SafeFs.Hash(bridge)=="61DE7017718C5CEF5E65DF4D1511C33C8EEDC40B74EC704F4F290BC81B5667E5","bridge");
+            Check(SafeFs.Hash(Path.Combine(folder,Trainer))=="193EA315FD7F9C4F8319F0746D87C581B25BCBBBC190FEC16D6C1B7FDAD55695","trainer");
             Check(File.Exists(vars["GTAVXR_LOADER_PATH"]) && File.Exists(Path.Combine(folder,"GTAVXRHost.dll")),"runtime companions");
             Check(SafeFs.Hash(Path.Combine(stock,Bridge))=="72BE2E090D0423D2EB446F38868E71A395BB164EEA87F9D75CC4EA15DA0A7517","stock bridge");
             Check(SafeFs.Hash(Path.Combine(stock,Trainer))=="DDB783DD8ECA25E23D440EA9419B4A82377150BA92F2FCA78B95625E6DA71483","stock trainer");

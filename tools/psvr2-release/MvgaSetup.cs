@@ -11,8 +11,22 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 internal static class MvgaSetup {
+#if VISUALV
+    public const string Label="GTAVXR  |  VisualV 1.0.630";
+    public const string Title="VisualV 1.0.630 (Original textures)",Restore="Disable VisualV",
+        ChooseProfile="Choose the profile where you want VisualV enabled",
+        SelectFile="Choose VisualV.oiv or the GTAVXR Original textures ZIP.",
+        Lighting="Enabling VisualV turns off MVGA and the older native VisualV in this profile.",
+        Pattern="VisualV 1.0.630|*.oiv;*.zip";
+#else
     public const string Label="GTAVXR  |  MVGA 2.65";
-    const string Release="0886078639FFA927A8BE4EC895A09485724D1C03B533A865ABFFCBC14EED4DDF";
+    public const string Title="Make Visuals Great Again 2.65",Restore="Restore lighting",
+        ChooseProfile="Choose the profile where you want MVGA enabled",
+        SelectFile="Choose Make Visuals Great Again - v2.65.zip. Keep the ZIP intact.",
+        Lighting="Enabling MVGA deselects native VisualV here. Lighting affects all MVGA profiles.",
+        Pattern="Original MVGA archive|*.zip";
+#endif
+    const string Release="9CA79A8292A032241C1BF5EED37A6E9010AA03530707C37576DA4EB0D1ACB319";
     const string Stock="83469B72C10F2D35F9F6025C4E31C75AE7632E413165B46343749DE5A31FFF7C";
     public static readonly string Local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     public static readonly string Here=AppDomain.CurrentDomain.BaseDirectory;
@@ -56,10 +70,13 @@ internal static class MvgaSetup {
         var data=File.ReadAllBytes(path);
         string hash=Hash(data);
         if(hash==Stock){
-            if(explicitChoice)throw new InvalidOperationException("Upstream is active. Switch to PSVR2.8 and try again.");
+            if(explicitChoice)throw new InvalidOperationException("Upstream is active. Switch to PSVR2.9 and try again.");
             return false;
         }
         if(hash!=Release){
+#if VISUALV
+            return false;
+#else
             // Never execute an unrecognized candidate during discovery. Local
             // builds are opt-in from the interactive picker only.
             if(!explicitChoice||Mode!="gui")return false;
@@ -69,9 +86,10 @@ internal static class MvgaSetup {
                 if(!probe.GetManifestResourceNames().Contains("GtavxrSuite.Psvr2.gtavxr_native_openxr.dll") ||
                    probe.GetType("GtavxrSuite.Psvr2Release")==null)return false;
             }catch(BadImageFormatException){return false;}
-            var message="This is a custom build. Setup will run code from the launcher you selected. Continue only if you trust this build and it supports PSVR2.8 lighting.\n\n"+path+"\nSHA-256  "+hash;
+            var message="This is a custom build. Setup will run code from the launcher you selected. Continue only if you trust this build and it supports PSVR2.9 lighting.\n\n"+path+"\nSHA-256  "+hash;
             if(MessageBox.Show(message,Label,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return false;
+#endif
         }
         Launcher=Path.GetFullPath(path);
         // Load into the ordinary binding context as well as resolving portable
@@ -87,7 +105,7 @@ internal static class MvgaSetup {
         return true;
     }
     static bool Locate(){
-        const string hint="Select your PSVR2.8 GTAVXR.exe (the Target of your usual shortcut).";
+        const string hint="Select your PSVR2.9 GTAVXR.exe (the Target of your usual shortcut).";
         if(Launcher!=null){
             if(!Choose(Path.GetFullPath(Launcher),true))throw new InvalidDataException(hint);
             return true;
@@ -98,10 +116,10 @@ internal static class MvgaSetup {
         }
         if(Mode!="gui")throw new InvalidDataException(hint);
         for(;;){
-            var p=Browse(hint,"PSVR2.8 launcher|GTAVXR.exe");
+            var p=Browse(hint,"PSVR2.9 launcher|GTAVXR.exe");
             if(p==null)return false;
             if(Choose(p,true))return true;
-            MessageBox.Show("This is not the published PSVR2.8 launcher. Use the PSVR2.8 switcher first, or select a different installation.",Label);
+            MessageBox.Show("This is not the published PSVR2.9 launcher. Use the PSVR2.9 switcher first, or select a different installation.",Label);
         }
     }
     public static string Downloads(){
@@ -113,8 +131,15 @@ internal static class MvgaSetup {
     public static string FindArchive(){
         string downloads=Downloads();
         foreach(var folder in new[]{Here,downloads,Path.Combine(downloads,"GTAMODS")}){
-            string candidate=Path.Combine(folder,"Make Visuals Great Again - v2.65.zip");
-            if(LocalFile(candidate))return candidate;
+#if VISUALV
+            string[] names={"VisualV-1.0.630-GTAVXR-Original.zip","VisualV.oiv"};
+#else
+            string[] names={"Make Visuals Great Again - v2.65.zip"};
+#endif
+            foreach(string name in names){
+                string candidate=Path.Combine(folder,name);
+                if(LocalFile(candidate))return candidate;
+            }
         }
         return null;
     }
@@ -127,9 +152,9 @@ internal static class MvgaSetup {
                     case "--launcher":Launcher=args[++i];break;
                     case "--library":Library=Path.GetFullPath(args[++i]);break;
                     case "--profile":Profile=args[++i];break;
-                    case "--zip":Archive=Path.GetFullPath(args[++i]);break;
+                    case "--oiv":case "--zip":Archive=Path.GetFullPath(args[++i]);break;
                     default:
-                        if(args.Length!=1||!args[i].EndsWith(".zip",StringComparison.OrdinalIgnoreCase))throw new ArgumentException("Drop the original MVGA 2.65 ZIP on this program.");
+                        if(args.Length!=1||!File.Exists(args[i]))throw new ArgumentException(SelectFile);
                         Archive=Path.GetFullPath(args[i]);break;
                 }
             }
@@ -159,7 +184,7 @@ internal sealed class MvgaWindow:Form {
     readonly MvgaLibrary library;
     readonly ComboBox profiles=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList};
     readonly TextBox zip=new TextBox();
-    readonly Button browse=new Button{Text="Browse..."},install=new Button{Text="Install and enable"},restore=new Button{Text="Restore lighting"};
+    readonly Button browse=new Button{Text="Browse..."},install=new Button{Text="Install and enable"},restore=new Button{Text=MvgaSetup.Restore};
     readonly Label status=new Label();
     void Row(string text,int y){
         var label=new Label{Text=text,AutoEllipsis=true};
@@ -171,23 +196,23 @@ internal sealed class MvgaWindow:Form {
         Font=new Font("Segoe UI",10);
         ClientSize=new Size(675,464);StartPosition=FormStartPosition.CenterScreen;
         FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;
-        var title=new Label{Text="Make Visuals Great Again 2.65",Font=new Font("Segoe UI",16,FontStyle.Bold)};
+        var title=new Label{Text=MvgaSetup.Title,Font=new Font("Segoe UI",16,FontStyle.Bold)};
         title.SetBounds(18,14,640,36);Controls.Add(title);
         Row("Suite library    "+lib.Root,58);
         Row("GTA V Legacy    "+lib.Game,84);
-        Row("Choose the profile where you want MVGA enabled",122);
+        Row(MvgaSetup.ChooseProfile,122);
         profiles.SetBounds(20,149,627,32);
         foreach(var p in lib.Profiles)profiles.Items.Add(p.Value+"   ("+p.Key+")");
         profiles.SelectedIndex=lib.Profiles.FindIndex(p=>p.Key==lib.Selected);
-        Row(lib.Installed?"MVGA is already imported. Setup will check the installed files.":"Select Make Visuals Great Again - v2.65.zip. The original mod is a separate download.",196);
+        Row(lib.Installed?"Setup will verify and reuse the installed files.":MvgaSetup.SelectFile,196);
         zip.SetBounds(20,224,516,30);browse.SetBounds(542,222,105,31);
         browse.Enabled=zip.Enabled=!lib.Installed;
         zip.Text=lib.Installed?"Using the existing Suite card":MvgaSetup.Archive??MvgaSetup.FindArchive()??"";
         browse.Click+=(s,e)=>{
-            var file=MvgaSetup.Browse("Select the original Make Visuals Great Again 2.65 ZIP","Original MVGA archive|*.zip");
+            var file=MvgaSetup.Browse(MvgaSetup.SelectFile,MvgaSetup.Pattern);
             if(file!=null)zip.Text=file;
         };
-        Row("VR lighting applies to all profiles using MVGA. Restore keeps the mod enabled.",273);
+        Row(MvgaSetup.Lighting,273);
         Row("Close GTA and GTAVXR before making changes. No OpenIV or game file edits.",299);
         status.SetBounds(20,336,635,52);
         profiles.SelectedIndexChanged+=(s,e)=>RefreshStatus();
@@ -202,7 +227,11 @@ internal sealed class MvgaWindow:Form {
     string Id {get{return profiles.SelectedIndex<0?null:library.Profiles[profiles.SelectedIndex].Key;}}
     void RefreshStatus(){
         install.Enabled=Id!=null;
+        #if VISUALV
+        restore.Enabled=Id!=null && library.Enabled(Id);
+#else
         restore.Enabled=library.Overlay;
+#endif
         status.Text=Id==null?"Choose a profile to continue.":library.Description(Id);
     }
     void Apply(string mode){

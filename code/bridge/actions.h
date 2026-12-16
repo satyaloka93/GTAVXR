@@ -152,7 +152,7 @@ public:
         if(eyeGazeBound){XrActionSpaceCreateInfo gs{XR_TYPE_ACTION_SPACE_CREATE_INFO};gs.action=eyeGaze;gs.poseInActionSpace.orientation.w=1;
             if(XR_FAILED(createSpace(session,&gs,&eyeGazeSpace))){eyeGazeSpace={};eyeGazeBound=false;}}
     }
-    GxInput read(bool running,bool focused,bool gameplay=true) {
+    GxInput read(bool running,bool focused,bool gameplay=true,bool filming=false) {
         GxInput out{};out.size=sizeof(out);out.version=1;out.sequence=++sequence;
         synced=false;leftMenuAvailable=leftMenuDown=false;
         activeMask=triggerActive=gripActive=stickActive=0;modifierActive=false;
@@ -183,7 +183,7 @@ public:
         }
         physicalNew=out.buttons&~physicalSeen;physicalSeen|=out.buttons;
         modifierNew=leftTouch&&!modifierSeen;modifierSeen|=leftTouch;
-        remap.apply(out,psvr2,leftTouch,clickHands,questTouch(),gameplay && (stickActive&2u));
+        remap.apply(out,psvr2,leftTouch,clickHands,questTouch(),gameplay && (stickActive&2u),filming);
         modifierActive=leftTouch || remap.clickShift; // see psvr2_input.h
         activeMask=out.active_hands;return out;
     }

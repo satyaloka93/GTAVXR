@@ -1,5 +1,10 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.9
+
+- Added VisualV 1.0.630 Original textures import from the GTAVXR ZIP or original OIV. Updated standalone switchers and both optional graphics installers.
+- Improved Story Mode character selection, scripted animation tracking, passenger transitions, camera zoom, input recovery and VR presentation. Added 30-second driving diagnostics. [Install and restore](docs/releases/PSVR2.9.md) · [Mission status](docs/STORY_MODE.md)
+
 ## 1.0.5-psvr2.8
 
 - Added body-relative walking and standing turns, revised compact support poses, manual reload audio and rifle feedback, and optional PSVR2 Sense trigger effects. The Windows installer supports fresh installs, upgrades, and switching back to upstream. [Setup and full changes](docs/releases/PSVR2.8.md)

@@ -169,4 +169,33 @@ int main(){
     assert(std::abs(hip)<1); // Fixed hand positions even if both wrists twist.
     for(int i=0;i<90;++i)hip=compact(42,42,28);
     assert(std::abs(hip-42)<2); // Close hands can confirm a pivot by orbiting.
+
+    // A staggered pose is not a lateral axis. In the recorded hold, torso
+    // stayed at -45 degrees with gaze near -86 and stick (.434,.901).
+    for(double sign:{-1.,1.}){
+        body.reset();forward(sign*45,sign*45,3,false);
+        auto stride=[&](double gaze,double facing,double stagger,float x,float y,unsigned mask=3){
+            const double a=facing*Pi/180;
+            GxPose h=turned(gaze,0),pair[]={turned(0,0),turned(0,0)};
+            for(int j=0;j<2;j++){
+                const double side=j?.083:-.083, depth=.32+(j?-stagger:stagger);
+                pair[j].x=side*std::cos(a)-depth*std::sin(a);
+                pair[j].z=-side*std::sin(a)-depth*std::cos(a);
+            }
+            gx_body_heading::rotateYaw(h,body.update(h,pair,mask,t+=10,true,gx_body_heading::forwardIntent(x,y)));
+            return gx_body_heading::yaw(h)*180/Pi;
+        };
+        for(int i=0;i<220;++i){
+            hip=stride(sign*86+1.2*std::sin(i*.08),sign*86,.121,.434f,.901f,i%39==25?1:3);
+            if(i<35)assert(std::abs(hip-sign*45)<1);
+        }
+        assert(std::abs(hip-sign*86)<2.5);
+        for(int i=0;i<220;++i){
+            hip=stride(sign*55,sign*86,.121,0,1);
+            assert(std::abs(hip-sign*86)<2.5);
+        }
+        body.reset();forward(sign*45,sign*45,3,false);
+        for(int i=0;i<240;++i)hip=stride(sign*86,sign*86,.121,.68f,.6f);
+        assert(std::abs(hip-sign*45)<1);
+    }
 }

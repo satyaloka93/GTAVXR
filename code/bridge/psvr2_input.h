@@ -59,7 +59,10 @@ struct CharacterWheel {
             return 0;
         }
         drain=false;
-        if(!selecting && open)selecting=true;
+        // The script must keep acknowledging the same selector. A cut,
+        // actor change or stale heartbeat must not keep synthesizing Down.
+        if(!open)selecting=moved=false;
+        else selecting=true;
         if(!selecting)return down ? 0x10000u : 0;
         in.stick[1][0]=0;in.stick[1][1]=-1;
         moved|=!down;
@@ -73,12 +76,15 @@ struct Remap {
     bool menuSeen=false,shiftSeen=false; // one-time log lines
     void reset(){*this=Remap();}
     // clickHands: bit h = that hand's stick_click action is active and pressed.
-    void apply(GxInput& out,bool psvr2,bool modifier,unsigned clickHands,bool quest=false,bool allowClickShift=true){
+    void apply(GxInput& out,bool psvr2,bool modifier,unsigned clickHands,bool quest=false,bool allowClickShift=true,bool filming=false){
         if(!psvr2 && !quest){bothPressed=clickShift=r3Held=r3Menu=shiftLatch=false;if(clickHands==3)out.reserved|=GX_INPUT_BOTH_CLICKS;return;}
         const bool r3=(out.buttons&GX_RCLICK)!=0;
         if(r3&&!r3Held)r3Menu=psvr2&&modifier&&!shiftLatch;
         r3Held=r3;if(!r3)r3Menu=false;
         if(r3Menu){out.buttons=(out.buttons&~uint32_t(GX_RCLICK))|GX_MENU;clickHands&=~2u;menuSeen=true;}
+        // Keep the explicit menu gesture above, but a resting thumb or
+        // pressing L3 while zooming must not turn video panning into D-pad.
+        if(filming){modifier=false;allowClickShift=false;}
         const float rx=out.stick[1][0],ry=out.stick[1][1];
         const bool tilted=std::fabs(rx)>.5f || std::fabs(ry)>.5f;
         const bool l3=(out.buttons&GX_LCLICK)!=0;

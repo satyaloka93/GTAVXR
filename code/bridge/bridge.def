@@ -91,3 +91,21 @@ EXPORTS
     GtavxrCompactWrap1 @90
     GtavxrManualChamberState1 @91
     GtavxrReloadClick1 @92
+    GtavxrMgReloadPose1 @93
+    GtavxrPassengerFire1 @94
+    GtavxrScopeBarrel1 @95
+    GtavxrScopeBarrel2 @96
+    GtavxrMissionCamera1 @97
+    GtavxrStoryView1 @98
+    GtavxrDrivingTrace1 @99
+    GtavxrDrivingPoll1 @100
+    GtavxrPsvr2ThrowAim1 @101
+    GtavxrPsvr2ThrowNote1 @102
+    GtavxrPsvr2ThrowShot1 @103
+    GtavxrPsvr2ThrowShots1 @104
+    GtavxrPsvr2ThrowArcSet1 @105
+    GtavxrPsvr2ThrowArc1 @106
+    GtavxrMissionLens1 @107
+    GtavxrStoryOrigin1 @108
+    GtavxrStoryCabinet1 @109
+    GtavxrStoryScene1 @110

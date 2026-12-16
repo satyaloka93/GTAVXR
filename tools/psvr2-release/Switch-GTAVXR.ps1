@@ -13,11 +13,12 @@ function Require-Hash([string]$Path, [string]$Expected) {
 function Pick-Launcher {
     $beside = Join-Path $PSScriptRoot 'GTAVXR.exe'
     # A portable copy remembers the target selected in its own file picker.
-    $candidates = @($beside)
+    $candidates = @()
     if (Test-Path -LiteralPath $selection -PathType Leaf) {
         $saved = [IO.File]::ReadAllText($selection).Trim()
         if ($saved -and [IO.Path]::IsPathRooted($saved)) { $candidates += $saved }
     }
+    $candidates += $beside
     $candidates += $installedLauncher
     $desktopLink=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'GTAVXR (PSVR2).lnk'
     if(Test-Path -LiteralPath $desktopLink -PathType Leaf){
@@ -31,12 +32,12 @@ function Pick-Launcher {
             return $candidate
         }
     }
-    if (!$ChooseLauncher -and $Mode -eq 'Install' -and !(Test-Path -LiteralPath $installedLauncher)) {
+    if (!$ChooseLauncher -and $Mode -in @('Install','Menu') -and !(Test-Path -LiteralPath $installedLauncher)) {
         Write-Host '1. Select an existing portable GTAVXR.exe'
         Write-Host "2. Install a new launcher at $installedLauncher"
         switch (Read-Host 'Choose 1 or 2'){
             '1' {}
-            '2' {return $installedLauncher}
+            '2' { $script:Mode='Install'; return $installedLauncher }
             default {throw 'Installation cancelled.'}
         }
     }
@@ -77,6 +78,7 @@ function Read-Mode([string]$Path = $Launcher, [switch]$SkipUnrecognized) {
     if ($hash -eq '1306EB1D5BBAAB79FB2DAEBD8702C47AF671BB0F0EF1212D33D31338D056851B') { return 'PSVR2.6' }
     if ($hash -eq '2B2ACE452156450D338E30B100B88D13AA5BB13A66861ADBE60C332FA9AF59F3') { return 'DriveV preview' }
     if ($hash -eq 'E78AE1028AA7C77800924D3AD7DAC338C906FB0D70DDFA43160DB1C09EF85121') { return 'PSVR2.7' }
+    if ($hash -eq '0886078639FFA927A8BE4EC895A09485724D1C03B533A865ABFFCBC14EED4DDF') { return 'PSVR2.8' }
     if ($hash -eq $developmentHash) { return 'Development' }
     if (!$SkipUnrecognized) {
         throw "Unrecognized launcher at $Path ($hash). Select upstream 1.0.5, the PSVR2 release or its supported development launcher."
@@ -112,7 +114,8 @@ function Save-Upstream([string]$ActiveMode) {
     $download = $backup + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         Write-Host 'Getting the official GTAVXR 1.0.5 launcher from LVL-VR on GitHub...'
-        Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri 'https://github.com/LVL-VR/GTAVXR/releases/download/v1.0.5/GTAVXR.exe' -OutFile $download
+        try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri 'https://github.com/LVL-VR/GTAVXR/releases/download/v1.0.5/GTAVXR.exe' -OutFile $download }
+        catch { throw 'Unable to retrieve upstream 1.0.5. Download the official launcher from LVL-VR and retry with -UpstreamSource pointing to that GTAVXR.exe.' }
         Require-Hash $download $release.upstream
         [IO.File]::Move($download,$backup)
     } finally { [IO.File]::Delete($download) }
@@ -186,6 +189,10 @@ function Show-Result {
     $label = if ($verified -eq 'Port') { $release.release } else { $verified }
     Write-Host "Verified launcher build: $label"
     Write-Host "Open this file to play: $Launcher"
+    if ($Mode -ne 'Status') {
+        try { [IO.File]::WriteAllText($selection,$Launcher) }
+        catch { Write-Warning 'Could not remember your launcher. Select the same target next time.' }
+    }
     if ($verified -eq 'Port') {
         Write-Host 'The PSVR2 changes load with this launcher. If the release ZIP appears as a disabled item in Mods, leave that item disabled.'
     }
@@ -198,6 +205,12 @@ $lock = [IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
 try {
     if (!$fresh -or (Test-Path -LiteralPath $Launcher)) { $fresh=$false; $current=Read-Mode }
     if ($current -eq $Mode) { Show-Result; return }
+    if (Get-Process -Name GTA5,GTA5_Enhanced,GTAVXR_SourceBaseline -ErrorAction SilentlyContinue) {
+        throw 'Close GTA first. If a session was interrupted, reopen Suite and complete recovery before changing builds.'
+    }
+    if (Get-Process -Name GTAVXR -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Launcher }) {
+        throw 'Close the selected GTAVXR launcher before switching. Your files are unchanged.'
+    }
     $temp = Join-Path $folder ('.gtavxr-switch-' + [guid]::NewGuid().ToString('N') + '.tmp')
     try {
         Save-Upstream $current
@@ -223,7 +236,8 @@ try {
         # File.Replace commits a single verified file atomically on the launcher volume.
         $previous = $temp + '.previous'
         [IO.File]::Replace($temp,$Launcher,$previous)
-        Require-Hash $Launcher $expected
+        try { Require-Hash $Launcher $expected }
+        catch { [IO.File]::Replace($previous,$Launcher,$null); throw }
         [IO.File]::Delete($previous)
         Show-Result
     } finally { [IO.File]::Delete($temp) }

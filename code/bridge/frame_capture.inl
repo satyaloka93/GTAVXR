@@ -30,8 +30,8 @@
         // The pair is already discarded: the guides the game handed over for this eye are not consumed.
         if(theatre.discard)eyeChain.drop_pending();
         if((flat&&e==1)||theatre.discard){++copied;return;}
-        // Diagnostic only: the first world pair after pause/scope frames reports each eye's path again.
-        if(e==0){if(!flat&&previousFlat)eyeChain.note_transition();previousFlat=flat;}
+        // A panel skipped world evaluations. Restart both temporal histories on the first stereo pair.
+        if(e==0){if(!flat&&previousFlat)eyeChain.invalidate_history();previousFlat=flat;}
         if(!flat&&e==0&&theatre.active!=theatrePreviousWorld){
             eyeChain.invalidate_history();
             theatrePreviousWorld=theatre.active;
@@ -66,7 +66,10 @@
                 worldProbe[e].Queue(device.Get(),context.Get(),source,target,true,frame,generation);
                 if(e==1)++worldProbePairs;
             }
-            context->Flush();health("capture_after");
+            if(scopePanel.active && steamVrInput)
+                steamScopeCopy.flush(device.Get(),context.Get());
+            else context->Flush();
+            health("capture_after");
             // First pair + four spaced pairs only; never continuous GPU readback.
             // These frame IDs also have the existing pose telemetry (multiples of120).
             if(!flat&&!theatre.discard&&first_image&&(submitted==0||frame==120||frame==1200||frame==2400||frame==3600))first_image(source,e);

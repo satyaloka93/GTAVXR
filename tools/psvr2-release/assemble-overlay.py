@@ -35,6 +35,23 @@ replace_once("IL_00ae:  stloc.3\n      IL_00af:  ldloc.3\n      IL_00b0:  brfals
       IL_00af:  ldloc.3
       IL_00b0:  brfalse.s  IL_00bd""")
 
+# Include the same session provider used in the combined launcher.
+name = "GtavxrSuite.MgReceiverContent"
+start = helper.index(".class public abstract auto ansi sealed beforefieldinit " + name)
+end = helper.index("} // end of class " + name, start) + 1
+source += "\n" + helper[start:end].replace("[GTAVXR]GtavxrSuite.", "GtavxrSuite.") + "\n"
+replace_once('    IL_02e8:  stloc.s    V_14\n    IL_02ea:  ldloc.s    V_13', """    IL_02e8:  stloc.s    V_14
+              ldloc.0
+              ldloc.1
+              ldloc.s    V_14
+              ldarg.0
+              ldfld      class GtavxrSuite.Blobs GtavxrSuite.PlaySession::blobs
+              ldarg.0
+              ldfld      class GtavxrSuite.Env GtavxrSuite.PlaySession::env
+              call       bool GtavxrSuite.MgReceiverContent::Apply(class GtavxrSuite.Profile, class GtavxrSuite.VersionManifest, class [mscorlib]System.Collections.Generic.List`1<class GtavxrSuite.ModManifest>, class GtavxrSuite.Blobs, class GtavxrSuite.Env)
+              pop
+    IL_02ea:  ldloc.s    V_13""")
+
 selection = "IL_0000:  newobj     instance void GtavxrSuite.PlaySession/'<>c__DisplayClass23'::.ctor()"
 replace_once(selection, """IL_0000: ldarg.2
     ldarg.3
@@ -44,6 +61,64 @@ replace_once(selection, """IL_0000: ldarg.2
     ldfld class GtavxrSuite.Env GtavxrSuite.PlaySession::env
     call void GtavxrSuite.Psvr2Release::ApplyMvgaGraphics(class GtavxrSuite.VersionManifest, class [mscorlib]System.Collections.Generic.List`1<class GtavxrSuite.ModManifest>, class GtavxrSuite.Blobs, class GtavxrSuite.Env)
     """ + selection.split(":  ",1)[1])
+
+# Add mod: a native graphics pack (VisualV fitted for the native mount) becomes a card before the stock importers run.
+import_archive = """IL_0000:  ldarg.0
+    IL_0001:  ldfld      class GtavxrSuite.Env GtavxrSuite.Importers::env
+    IL_0006:  ldarg.0
+    IL_0007:  ldfld      class GtavxrSuite.Library GtavxrSuite.Importers::lib
+    IL_000c:  ldstr      "gtavxr-1-0-5"
+    IL_0011:  callvirt   instance class GtavxrSuite.VersionManifest GtavxrSuite.Library::Version(string)
+    IL_0016:  ldarg.1
+    IL_0017:  call       class [mscorlib]System.Collections.Generic.List`1<class GtavxrSuite.FileRef> GtavxrSuite.MvgaOptional::TryImport("""
+replace_once(import_archive, """ldarg.0
+    ldfld class GtavxrSuite.Env GtavxrSuite.Importers::env
+    ldarg.1
+    call class GtavxrSuite.ModManifest GtavxrSuite.Psvr2Release::ImportNativeGraphics(class GtavxrSuite.Env, string)
+    dup
+    brfalse.s GxNativeGraphicsNone
+    ret
+    GxNativeGraphicsNone: pop
+    """ + import_archive)
+
+# Give the separate original-texture card a capability only this launcher
+# understands. Older launchers will leave the unsupported card inactive.
+works = """WorksWith(class GtavxrSuite.VersionManifest v) cil managed
+  {
+    // Code size       204 (0xcc)
+    .maxstack  2
+    IL_0000:  ldarg.0"""
+replace_once(works, works.replace("IL_0000:  ldarg.0", """ldarg.0
+    ldarg.1
+    call bool GtavxrSuite.Psvr2Release::VisualvAvailable(class GtavxrSuite.ModManifest, class GtavxrSuite.VersionManifest)
+    brfalse.s IL_0000
+    ldc.i4.1
+    ret
+    IL_0000:  ldarg.0"""))
+
+# PlayOwned has a journaled replacement transaction for the lifetime of a
+# session. Use it after GameLayer.Apply. Leave install/repair and the persisted
+# version manifest on the original 1.0.5 file.
+swap_start = "IL_0638:  ldloc.1\n        IL_0639:  callvirt   instance class [mscorlib]System.Collections.Generic.List`1<class GtavxrSuite.ReplaceRef> GtavxrSuite.VersionManifest::get_replaces()"
+swap_end = "IL_065b:  ldloc.s    V_16\n        IL_065d:  ldc.i4.1\n        IL_065e:  callvirt   instance void GtavxrSuite.SessionRecord::set_swapped(bool)"
+swap_at = source.index(swap_start)
+swap = source[swap_at:source.index(swap_end,swap_at)]
+if (swap.count("VersionManifest::get_replaces()") != 3 or "SessionRecord::set_swaps(" not in swap
+    or "IL_05da:  ldloc.s    V_14" not in source[swap_at-4000:swap_at] or "brfalse.s  IL_067a" not in swap):
+    raise ValueError("Unexpected session replacement block")
+replace_once(swap, """IL_0638:  ldloc.s V_16
+        ldloc.1
+        ldloc.s V_14
+        ldarg.0
+        ldfld class GtavxrSuite.Blobs GtavxrSuite.PlaySession::blobs
+        ldarg.0
+        ldfld class GtavxrSuite.Env GtavxrSuite.PlaySession::env
+        call class [mscorlib]System.Collections.Generic.List`1<class GtavxrSuite.ReplaceRef> GtavxrSuite.Psvr2Release::SessionSwaps(class GtavxrSuite.VersionManifest, class [mscorlib]System.Collections.Generic.List`1<class GtavxrSuite.ModManifest>, class GtavxrSuite.Blobs, class GtavxrSuite.Env)
+        callvirt instance void GtavxrSuite.SessionRecord::set_swaps(class [mscorlib]System.Collections.Generic.List`1<class GtavxrSuite.ReplaceRef>)
+        ldloc.s V_16
+        callvirt instance class [mscorlib]System.Collections.Generic.List`1<class GtavxrSuite.ReplaceRef> GtavxrSuite.SessionRecord::get_swaps()
+        brfalse.s IL_067a
+        """)
 
 resources = ("gtavxr_native_openxr.dll", "gtavxr_trainer.dll", "GtavxrPsvr2Crouch.dll")
 replace_once(".module GTAVXR.exe", "".join(".mresource public GtavxrSuite.Psvr2." + r + "\n{\n}\n" for r in resources) + ".module GTAVXR.exe")

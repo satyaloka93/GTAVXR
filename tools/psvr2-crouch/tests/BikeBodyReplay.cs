@@ -186,33 +186,70 @@ class BikeBodyReplay
         Check(DriverShotTrigger.BarrelAxis(root,root+dir,muzzle,out axis) && (axis-dir).Length()<.0001f,"sideways weapon sights");
         Check(!DriverShotTrigger.BarrelAxis(root,root,muzzle,out axis) &&
               !DriverShotTrigger.BarrelAxis(root,root+dir,Vector3.Zero,out axis),"invalid or missing weapon transform");
+        var regularHinge=Matrix.Translation(.199424f,-.003891f,.078981f);
+        Check(PhysicalMeleeAudio.ValidFeedHinge(true,regularHinge) && !PhysicalMeleeAudio.ValidFeedHinge(false,regularHinge),"regular MG uses its own tray hinge");
+        Check(PhysicalMeleeAudio.MgBoltGuide(17,17,0,50),"loaded box, closed cover, empty chamber");
+        Check(!PhysicalMeleeAudio.MgBoltGuide(17,17,.85f,50),"cover still open");
+        Check(!PhysicalMeleeAudio.MgBoltGuide(17,19,0,50),"holding cover");
+        Check(PhysicalMeleeAudio.MgBoltGuide(19,21,0,50),"charging handle held");
+        Check(!PhysicalMeleeAudio.MgBoltGuide(25,25,0,50),"chamber already loaded");
+        Check(!PhysicalMeleeAudio.MgBoltGuide(65,17,0,50),"box still in hand");
+        Check(!PhysicalMeleeAudio.MgBoltGuide(17,17,0,0),"empty box");
+        Check(PhysicalMeleeAudio.MgBoltGuide(17,1,0,50),"coverless magazine-fed weapon");
         var bike=new DriverShotTrigger();
         Check(!bike.Update(42,11,62,true,1,200) && !bike.Update(42,11,30,true,10,200),"draw fired");
         Check(!bike.Update(42,11,28,true,20,200) && bike.Update(42,11,30,true,30,200),"released then deliberate bike shot");
         Check(!bike.Update(42,11,30,true,100,200) && bike.Update(42,11,30,true,230,200),"weapon shot interval");
         Check(!bike.Update(42,11,30,false,500,200) && !bike.Update(42,11,30,true,520,200),"tracking loss fired");
         Check(!bike.Update(42,11,28,true,530,200) && !bike.Update(42,12,30,true,550,200),"weapon swap fired");
+        // Two passenger attempts drained the pistol before the SMG was selected.
+        // The vehicle input path must never queue another reload on a partial clip.
+        var passengerClock=new VehicleShotCadence();
+        var passengerInput=new DriverShotTrigger();
+        Check(!passengerInput.Update(132111,1,4,true,425490,0),"passenger neutral");
+        passengerClock.RecordShotRequest(425510);
+        int tries=0;
+        for(int t=425520;t<=427220;t+=10){
+            bool down=passengerInput.Update(132111,1,6,true,t,0);
+            if(passengerClock.NeedsReloadInput(t,down,false))++tries;
+        }
+        Check(tries==1,"one reload input for an empty passenger pistol");
+        passengerClock.MagazineLoaded();
+        Check(passengerClock.Due(427223,375),"pistol available after refill");
+        passengerClock.RecordShotRequest(427223);
+        Check(!passengerClock.Due(427224,375),"respect pistol interval");
+        passengerClock.Reset();passengerInput.Reset();
+        Check(!passengerInput.Update(132111,2,6,true,459503,0),"held trigger across selection");
+        Check(!passengerInput.Update(132111,2,4,true,459603,0),"released trigger on new selection");
+        for(int t=460248;t<461448;t+=100){
+            Check(passengerInput.Update(132111,2,6,true,t,0) && passengerClock.Due(t,100),"passenger held input when game reports ready");
+            passengerClock.RecordShotRequest(t);
+        }
+        Console.WriteLine("PASS passenger empty pistol, bounded reload, selection and held input");
+        var smg=new VehicleShotCadence();
+        Check(smg.Due(1000,100),"first SMG shot");
+        smg.RecordShotRequest(1000);
+        Check(!smg.Due(1033,100) && smg.Due(1100,100),"respect full weapon interval");
+        Check(!smg.NeedsReloadInput(1110,true,false) && !smg.NeedsReloadInput(2111,true,false),"allow normal autoreload");
+        Check(!smg.NeedsReloadInput(2400,true,true) && !smg.NeedsReloadInput(2450,false,false),"no reload edge while reloading or trigger released");
+        Check(smg.NeedsReloadInput(2500,true,false) && !smg.NeedsReloadInput(4000,true,false),"one fallback edge per empty magazine");
+        smg.MagazineLoaded();
+        Check(smg.Due(4010,100) && !smg.NeedsReloadInput(4500,true,false) && smg.NeedsReloadInput(5710,true,false),"second magazine");
         var guard = new DrivingFireGuard();
-        Check(!guard.ObserveFrame(foot) && !guard.CheckOnFoot, "on-foot input before a drive");
-        Check(!guard.ObserveFrame(car) && !guard.CheckOnFoot, "ordinary car weapons use game inputs");
-        Check(guard.ObserveFrame(car|chord|right), "equip squeezes cannot fire");
-        Check(guard.ObserveFrame(car|aim|left), "car brake cannot authorize a shot");
-        Check(!guard.ObserveFrame(car|aim|right), "deliberate car trigger");
-        Check(guard.ObserveFrame(car|aim|chord|right), "holster squeezes cannot fire");
-        Check(!guard.ObserveFrame(foot|right) && guard.CheckOnFoot, "foot guard after car");
-        Check(guard.BlockOnFoot(1, 100, foot|right), "inherited car trigger");
-        Check(guard.BlockOnFoot(1, 100, foot), "idle firearm");
-        Check(!guard.BlockOnFoot(1, 101, foot|right), "fresh trigger exactly on equip");
-        Check(!guard.BlockOnFoot(1, 101, foot|right), "sustained fire");
-        Check(guard.BlockOnFoot(1, 102, foot|right), "held trigger on weapon swap");
-        Check(!guard.BlockOnFoot(1, 102, foot|right|left), "independent fresh left trigger");
-        Check(guard.BlockOnFoot(1, 102, foot|right), "right trigger still inherited");
-        Check(guard.BlockOnFoot(1, 102, foot), "right release");
-        Check(!guard.BlockOnFoot(1, 102, foot|right), "right deliberately pressed again");
-        Check(guard.BlockOnFoot(2, 102, foot|right), "actor swap with trigger held");
-        Check(!guard.ObserveFrame(0) && !guard.CheckOnFoot, "inactive or stale VR input");
-        Check(!guard.ObserveFrame(foot) && guard.CheckOnFoot &&
-              guard.BlockOnFoot(2, 102, foot|right), "reacquiring a held controller");
+        Check(!guard.ObserveFrame(foot) && !guard.CheckOnFoot,"ordinary on-foot control");
+        Check(!guard.ObserveFrame(car) && !guard.CheckOnFoot,"ordinary driver controls");
+        Check(guard.ObserveFrame(car|aim|left),"braking does not fire");
+        Check(guard.ObserveFrame(car|aim|chord|right),"draw chord does not fire");
+        Check(!guard.ObserveFrame(0) && !guard.CheckOnFoot,"no input during transition");
+        Check(!guard.ObserveFrame(foot|right) && guard.CheckOnFoot && guard.BlockOnFoot(foot|right),"car trigger held through exit");
+        Check(!guard.BlockOnFoot(foot|left|right),"independent fresh trigger");
+        Check(!guard.BlockOnFoot(foot),"release restores native reload immediately");
+        foreach(int state in new[]{foot|right,foot|right,foot,foot|left,foot})
+            Check(!guard.ObserveFrame(state) && !guard.CheckOnFoot,"native fire, swap and reload after exit");
+        guard.ObserveFrame(car|aim);
+        Check(!guard.ObserveFrame(foot|right) && !guard.CheckOnFoot,"fresh trigger on neutral car exit");
+        guard.ObserveFrame(car|aim|right);
+        Check(!guard.ObserveFrame(foot|right) && guard.CheckOnFoot && guard.BlockOnFoot(foot|right),"next drive guards its own trigger");
         Check(DrivingFireGuard.IsFirearm(GTA.WeaponGroup.SMG) &&
               DrivingFireGuard.IsFirearm(GTA.WeaponGroup.Pistol) &&
               !DrivingFireGuard.IsFirearm(GTA.WeaponGroup.Unarmed) &&
@@ -263,6 +300,205 @@ class BikeBodyReplay
         Console.WriteLine("19 melee weapon cue routes, fist and firearm isolation, and custom melee fallback passed.");
     }
     static void Main(string[] args){
+        for(int flags=0;flags<128;flags++)
+            Check(StoryInteractions.ShowroomPlayable((flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0,
+                (flags&16)!=0,(flags&32)!=0,(flags&64)!=0)==(flags==3),"only live unobstructed showroom");
+        Check(StoryInteractions.StoreView(true,false,0)==5 && StoryInteractions.StoreView(true,true,0)==6 &&
+            StoryInteractions.StoreView(false,true,10)==0 && StoryInteractions.StoreView(true,true,4000)==5,
+            "only a confirmed, current, playable smash can hold walking");
+        for(int bits=0;bits<8;bits++){
+            bool safe=(bits&1)!=0,gameplay=(bits&2)!=0,control=(bits&4)!=0;
+            foreach(uint age in new uint[]{0,3999,4000,8000}){
+                var fixedTask=new StoryInteractions.ScenePlan(StoryInteractions.TaskKind.Stationary,safe,gameplay,control,age);
+                Check(fixedTask.Native==(safe && age<4000) &&
+                    fixedTask.Follow==(safe && gameplay && age<4000) &&
+                    fixedTask.LockWalk==(bits==7 && age<4000),"stationary animation permissions and timeout");
+                var interactive=new StoryInteractions.ScenePlan(StoryInteractions.TaskKind.Interactive,safe,gameplay,control,age);
+                Check(interactive.Native==safe && !interactive.LockWalk && !interactive.Follow,"native axes during interactive task");
+                var walking=new StoryInteractions.ScenePlan(StoryInteractions.TaskKind.None,safe,gameplay,control,age);
+                Check(!walking.Native && !walking.Follow && !walking.LockWalk,"return to walking on end");
+            }
+        }
+        var selector=new StoryInteractions.Selector();
+        Check(!selector.Update(0,12,true,true,true,false,false,false),"no selector takeover for ordinary Down");
+        Check(!selector.Update(100,12,true,true,true,false,false,false),"still waiting for HUD");
+        Check(selector.Update(140,12,true,true,true,false,true,false),"free roam HUD");
+        Check(selector.Update(215,12,true,true,false,false,false,false),"one missing game sample");
+        Check(!selector.Update(255,12,true,true,false,false,false,false),"stale confirmation releases selector");
+        Check(!selector.Update(270,12,true,true,true,true,true,true),"canceled until release");
+        selector.Reset();
+        Check(selector.Update(300,12,true,true,false,true,false,false),"explicit prompt before native Down");
+        Check(!selector.Update(310,13,true,true,true,true,true,true),"actor change cancels");
+        Check(!selector.Update(320,13,false,true,true,true,true,true),"release");
+        for(int t=340;t<=560;t+=20)
+            Check(selector.Update(t,13,true,true,true,false,false,true)==(t>=540),"held mission selector without HUD");
+        Check(!selector.Update(570,13,true,false,true,true,true,true),"pause or task cancels");
+        selector.Reset();
+        Check(selector.Update(590,13,true,true,true,true,false,false) &&
+            !selector.Update(750,13,true,true,true,true,false,false),"stale XR delivery");
+        selector.Reset();
+        Check(!selector.Update(800,0,true,true,true,true,true,true),"missing actor");
+        var handback=new StoryInteractions.Recovery();
+        handback.Delivered(0);
+        handback.NewActor();
+        for(int t=100;t<950;t+=50)handback.Observe(t,false,.1f,1.9f,.7f,1.3f,-.5f);
+        Check(handback.Pending,"new actor does not inherit old recenter suppression");
+        handback.Scene(true);
+        Check(!handback.Pending,"clip cancels pending origin change");
+        handback.Scene(false);
+        Check(!handback.Observe(960,false,.05f,.1f,.7f,.1f,-.9f),"healthy return needs no recenter");
+        Console.WriteLine("PASS stationary and interactive scenes, handback, actor change, switch prompts, stale and canceled controls");
+        var tutorial=new StoryInteractions.TutorialWheel();
+        var vault=new Vector3(5296.688f,-5188.161f,83.523f);
+        Check(StoryInteractions.SwitchPrompt(true,true,false,false,vault) &&
+            StoryInteractions.SwitchPrompt(true,false,true,true,vault) &&
+            !StoryInteractions.SwitchPrompt(false,true,true,true,vault) &&
+            !StoryInteractions.SwitchPrompt(true,false,true,false,vault) &&
+            !StoryInteractions.SwitchPrompt(true,false,true,true,new Vector3(5308.96f,-5207.28f,83.52f)),
+            "only the prologue character tutorial");
+        for(int t=0;t<700;t+=20)
+            Check(tutorial.Select(t,true,65536)==(t>=400) && tutorial.Active,"acknowledge Down, then choose Trevor");
+        Check(!tutorial.Select(705,true,0) && !tutorial.Active,"release is owned by GTA");
+        Check(!tutorial.Select(710,true,65536) && !tutorial.Select(750,false,65536) && !tutorial.Active,"pause cancels");
+        Check(!tutorial.Select(800,true,65536) && !tutorial.Select(1350,true,65536),"stale press never commits");
+        Console.WriteLine("PASS Prologue selector hold, release, pause, stale input and mission boundaries");
+        var cases=new StoryInteractions.Recovery();
+        for(int i=0;i<3;i++){
+            int start=1000+3000*i;
+            cases.Scene(true);
+            for(int t=start;t<start+700;t+=60)
+                Check(!cases.Observe(t,true,.13f,1.69f,.71f,1.63f,-.46f,1.69f,1.65f),"no recenter during smash");
+            cases.Scene(false);
+            for(int t=start+750;t<start+1450;t+=60)
+                cases.Observe(t,true,.13f,.03f,.64f,.1f,-.91f,2.31f,2.26f);
+            Check(cases.Pending,"detect persistent raw drift after control returns");
+            cases.Delivered(start+1460);
+            for(int t=start+1500;t<start+2200;t+=60)
+                Check(!cases.Observe(t,true,.22f,3.4f,.64f,3.45f,-.32f),"no loop after handback");
+            for(int t=start+2220;t<start+3000;t+=60)
+                Check(!cases.Observe(t,true,.22f,.15f,.64f,.1f,-.91f),"realigned");
+        }
+        for(int t=10000;t<11000;t+=60)
+            Check(!cases.Observe(t,true,.42f,.42f,.67f,.38f,-.82f,.46f,.04f),"physical lean after handback");
+        var origin=new StoryInteractions.Recovery();
+        for(int t=0;t<1200;t+=60){
+            Check(!origin.Observe(t,true,.31f,.12f,.61f,.10f,-.905f),"standing at case");
+        }
+        // Recorded store samples after the first case and later in the same aisle.
+        Check(!origin.Observe(1200,true,.31f,.83f,.65f,.89f,-.67f),"single abnormal step");
+        Check(!origin.Observe(1260,true,.31f,.88f,.65f,.94f,-.66f),"short movement");
+        Check(!origin.Observe(1380,true,.31f,2.1f,.64f,2.14f,-.43f),"not settled yet");
+        Check(origin.Observe(1500,true,.31f,4.70f,.66f,4.76f,-.27f),"store drift");
+        origin.Delivered(1510);
+        for(int t=1560;t<6600;t+=60)
+            Check(!origin.Observe(t,true,.31f,3.1f,.67f,3.15f,-.3f),"no persistent recenter loop");
+        for(int t=6600;t<7300;t+=60)
+            Check(!origin.Observe(t,true,.31f,.11f,.67f,.1f,-.9f),"healthy reset");
+        origin.Leave();
+        for(int t=7300;t<8200;t+=60)
+            Check(!origin.Observe(t,false,.95f,1.1f,.64f,1f,-.54f),"actual room movement");
+        origin.Leave();
+        for(int t=8300;t<8830;t+=60)
+            Check(!origin.Observe(t,false,.2f,.18f,28f,.14f,-.9f),"wait for stable control");
+        Check(origin.Observe(8890,false,.2f,.2f,28f,.14f,-.9f),"vertical spawn error");
+        origin.Leave();
+        Check(!origin.Observe(10000,false,.2f,4f,.65f,4f,-.39f),"new actor transition begins cleanly");
+        for(int t=10060;t<10700;t+=60)
+            origin.Observe(t,false,1.72f,5.6f,.6f,5.4f,-.26f);
+        Check(origin.Pending,"stale tracking reference on handback");
+        origin.Leave();
+        for(int t=11000;t<11900;t+=60)
+            Check(!origin.Observe(t,false,1.72f,1.76f,.6f,1.75f,-.89f),"room walking on handback");
+        Console.WriteLine("PASS story origin, store recovery, real room movement, transition and duplicate guards");
+        var store=new StoryInteractions();
+        Check(StoryInteractions.InsideStore(V(-628.1f,-233.5f,38)) &&
+            StoryInteractions.InsideStore(V(-617.9f,-230.7f,38)) &&
+            !StoryInteractions.InsideStore(V(-623,-233,56)) &&
+            !StoryInteractions.InsideStore(V(-623,-233,32)), "showroom floor");
+        Check(!store.Tap(true,true,false,false,1),"ignore held at entry");
+        store.Tap(true,false,false,false,2);
+        Check(!store.Tap(true,true,false,false,3) && !store.Tap(true,true,false,true,12) &&
+            !store.Tap(true,true,false,false,50),"native action wins");
+        store.Tap(true,false,false,false,60);
+        Check(!store.Tap(true,false,true,false,70) && store.Tap(true,false,false,false,96) &&
+            !store.Tap(true,false,false,false,108),"bridge short tap exactly once");
+        Check(!store.Tap(true,true,false,false,150) && store.Tap(true,true,false,false,180) &&
+            !store.Tap(true,true,false,false,200),"pad fallback once while held");
+        store.Tap(true,false,false,false,205);
+        store.Tap(true,true,false,false,210);
+        store.Tap(false,false,false,false,220);
+        Check(!store.Tap(true,true,false,false,250),"cancel across pause");
+        store.Tap(true,false,false,false,260);
+        store.Tap(true,true,false,false,270);
+        Check(!store.Tap(true,false,false,false,410),"stale action discarded");
+        Check(StoryInteractions.CaseAction(false,false,false,false)==225 &&
+            StoryInteractions.CaseAction(true,false,false,false)==51 &&
+            StoryInteractions.CaseAction(false,false,true,false)==0 &&
+            StoryInteractions.CaseAction(true,false,false,true)==0,"correct prompt action");
+        Check(StoryInteractions.FilmView(false,false,true,false,true,false,false,true,false) &&
+            StoryInteractions.FilmView(false,false,false,true,false,false,false,false,false) &&
+            StoryInteractions.FilmView(false,false,true,false,false,true,true,true,false),"filming under control lock");
+        Check(!StoryInteractions.FilmView(true,false,true,true,true,false,true,true,true) &&
+            !StoryInteractions.FilmView(false,true,true,true,true,false,true,true,true) &&
+            !StoryInteractions.FilmView(false,false,false,false,true,false,true,false,false),"pause, approach and intro");
+        Check(StoryInteractions.RetryView(true,true,false,0,0) &&
+            !StoryInteractions.RetryView(true,false,false,0,0) &&
+            !StoryInteractions.RetryView(true,true,true,0,0) &&
+            !StoryInteractions.RetryView(true,true,false,1,240) &&
+            !StoryInteractions.RetryView(true,true,false,2,900),"bounded view retry");
+        Check(StoryInteractions.Axis(0,false)==220 && StoryInteractions.Axis(1,false)==221 &&
+            StoryInteractions.Axis(0,true)==218 && StoryInteractions.Axis(1,true)==219 &&
+            StoryInteractions.Axis(2,false)==39,"both script layouts and zoom");
+        {
+            var casingLens=StoryInteractions.LensKind.Glasses;
+            var video=StoryInteractions.LensKind.Video;
+            var heli=StoryInteractions.LensKind.Helicopter;
+            var phoneCam=StoryInteractions.LensKind.Snapmatic;
+            foreach(var view in new[]{casingLens,video,heli,phoneCam}){
+                Check(StoryInteractions.PadAxis(view,2,true)==39 &&
+                    StoryInteractions.PadAxis(view,2,false)==39,"camera zoom survives inverted controls");
+                Check(StoryInteractions.PadGroup(view)==((view==video || view==casingLens)?2:0),"camera input group");
+            }
+            Check(StoryInteractions.PadAxis(casingLens,0,true)==220 && StoryInteractions.PadAxis(casingLens,1,true)==221 &&
+                  StoryInteractions.PadAxis(video,0,true)==218 && StoryInteractions.PadAxis(video,1,false)==221 &&
+                  StoryInteractions.PadAxis(heli,0,false)==327 && StoryInteractions.PadAxis(heli,1,false)==328 &&
+                  StoryInteractions.PadAxis(phoneCam,0,false)<0 && StoryInteractions.PadAxis(phoneCam,1,true)<0,
+                  "casingLens framing independent of video layout, helicopter scan and native phone look");
+            Check(StoryInteractions.GlassesActive(false,false,false,true,false,false,false,false,false) &&
+                  StoryInteractions.GlassesActive(false,false,false,false,false,true,true,true,true) &&
+                  !StoryInteractions.GlassesActive(false,false,true,true,false,true,true,true,true) &&
+                  !StoryInteractions.GlassesActive(false,false,false,false,true,true,true,true,true) &&
+                  !StoryInteractions.GlassesActive(false,false,false,false,false,true,true,true,false) &&
+                  !StoryInteractions.GlassesActive(false,true,false,true,false,true,true,true,true) &&
+                  !StoryInteractions.GlassesActive(true,false,false,true,false,true,true,true,true),
+                  "casingLens after opening and after help, reject prompt, handback, remote view, car and pause");
+            Check(StoryInteractions.PhonePreview(false,false,false,false,true,true,true) &&
+                  !StoryInteractions.PhonePreview(false,true,false,false,true,true,true) &&
+                  !StoryInteractions.PhonePreview(false,false,true,false,true,true,true) &&
+                  !StoryInteractions.PhonePreview(false,false,false,true,true,true,true) &&
+                  !StoryInteractions.PhonePreview(false,false,false,false,true,true,false) &&
+                  !StoryInteractions.PhonePreview(false,false,false,false,true,false,true),
+                  "phone preview excludes driving, calls, editor, hidden or disabled lens");
+            Check(StoryInteractions.HeliPreview(false,true,true,true,true) &&
+                  !StoryInteractions.HeliPreview(false,true,true,false,true) &&
+                  !StoryInteractions.HeliPreview(false,true,true,true,false) &&
+                  !StoryInteractions.HeliPreview(true,true,true,true,true),
+                  "helicopter scan excludes pilot, idle and pause");
+            Console.WriteLine("PASS camera zoom routing, active lenses and control handback");
+        }
+        Console.WriteLine("PASS Jewel Store floor, case button, video transition, stick routing");
+
+        Check(GtavxrPsvr2Crouch.ResultAction(32|16|8,true,true,true,false)==215,"A routes to result continue");
+        Check(GtavxrPsvr2Crouch.ResultAction(64,true,true,false,false)==216,"X routes to result expand");
+        Check(GtavxrPsvr2Crouch.ResultAction(64,true,false,true,false)==216 &&
+              GtavxrPsvr2Crouch.ResultAction(32,false,true,true,false)==215,"one result signal missing");
+        Check(GtavxrPsvr2Crouch.ResultAction(32,true,false,false,false)==0 &&
+              GtavxrPsvr2Crouch.ResultAction(32,false,true,false,false)==0 &&
+              GtavxrPsvr2Crouch.ResultAction(64,false,false,true,false)==0 &&
+              GtavxrPsvr2Crouch.ResultAction(32,true,true,true,true)==0 &&
+              GtavxrPsvr2Crouch.ResultAction(96,true,true,true,false)==0 &&
+              GtavxrPsvr2Crouch.ResultAction(16,true,true,true,false)==0,"unrelated or blocked result command");
+        Console.WriteLine("PASS frontend endscreen 215/216, cached labels, inactive watcher, pause and unrelated buttons");
         var phone=new BikeHandsetTask();
         Check(phone.Update(true,true)==BikeHandsetTask.Action.None && !phone.Requested,"preserve native phone");
         Check(phone.Update(false,true)==BikeHandsetTask.Action.None,"leave independent incoming call alone");
@@ -272,6 +508,16 @@ class BikeBodyReplay
         Check(phone.Update(false,false)==BikeHandsetTask.Action.None && !phone.Requested,"release bike handset");
         Check(phone.Update(true,false)==BikeHandsetTask.Action.Start,"reopen after stow");
         Console.WriteLine("Passed bike handset task start, independently owned call, stow and reopen.");
+        var climb=new ClimbApproach();
+        var basePoint=new Vector3(3,5,7);
+        for(int i=0;i<12;i++)
+            Check(!climb.Update(7,i*100,true,basePoint+new Vector3(0,.15f*i,0),false),"clear walking changed heading");
+        Check(!climb.Update(7,1200,true,basePoint,false) && !climb.Update(7,1300,true,basePoint,false) &&
+            !climb.Update(7,1400,true,basePoint,false) && climb.Update(7,1500,true,basePoint,false),"stationary approach");
+        Check(climb.Update(7,1600,true,basePoint,false) && !climb.Update(7,1610,false,basePoint,false),"stick release");
+        Check(climb.Update(7,1620,false,basePoint,true) && !climb.Update(8,1630,true,basePoint,false) &&
+            !climb.Update(8,2020,true,basePoint,false) && !climb.Update(0,2030,false,basePoint,false),"actor or timing transition");
+        Console.WriteLine("PASS climb approach, free walking, ladder, release, pause and player switch");
         var sprint=new StickSprint();
         Check(!sprint.Down(false,10) && sprint.Down(true,11) && sprint.Down(true,110) &&
               !sprint.Down(true,111) && !sprint.Down(true,175) && sprint.Down(true,176) &&

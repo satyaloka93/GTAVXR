@@ -241,6 +241,7 @@ namespace GtavxrSuite {
             SafeFs.Budget(env.DataRoot,retailUser.Sum(f=>f.bytes));
             var prepared=BuildSelection(p,v,inputs,progress);
             var mods=prepared.mods;
+            MgReceiverContent.Apply(p,v,mods,blobs,env);
             var settingsXml=prepared.settings_xml;
             var r=new SessionRecord{schema="gtavxr-suite2-session-v1",id=DateTime.UtcNow.ToString("yyyyMMddTHHmmss")+"-"+Ids.New().Substring(0,12),profile=p.id,profile_name=p.name,version=v.id,
                 mods=mods.Select(m=>m.id).ToList(),phase="STARTING",started_utc=DateTime.UtcNow.ToString("o"),
@@ -268,7 +269,8 @@ namespace GtavxrSuite {
                 // Script mods never go through the game layer: their files are placed in scripts/ for this session only.
                 layer.Apply(v,mods.Where(m=>m.kind!="script").ToList(),(what,d,t)=>Step(progress,"game",d,t),!v.embedded_release);
                 if(!v.embedded_release)MaterializeRuntime(v);
-                if(v.replaces!=null&&v.replaces.Count>0){r.swaps=v.replaces;r.swapped=true;Save(r);SwapIn(r,progress);}
+                r.swaps=Psvr2Release.SessionSwaps(v,mods,blobs,env);
+                if(r.swaps!=null){r.swapped=true;Save(r);SwapIn(r,progress);}
                 r.script_host=(v.script_host=="switch"&&mods.Any(m=>m.kind=="script")) || Psvr2Release.Enabled(v);
                 SetAside(r);
                 if(r.script_host)StageAsi(r,p,mods.Where(m=>m.kind=="script").ToList());

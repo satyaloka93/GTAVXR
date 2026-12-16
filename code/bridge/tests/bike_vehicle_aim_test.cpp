@@ -1,5 +1,7 @@
 // Runs the release bridge's input path without opening an XR session or launching GTA.
 #include "../session.h"
+#include "../locomotion.h"
+#include "../scope_scene_105.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -37,17 +39,168 @@ struct HapticTestRuntime {
     }
     static void scopeReplay(){
         for(int hz:{72,90,120}){
-            double jitter[2]{};
+            gx_scope_scene::State scene;
+            const double dt=1000./hz;
+            const int64_t period=1000000000LL/hz;
+            scene.sample(54,.1f,.9949874f,0,100);
+            scene.present(true,false,102,1.);
+            gx_scope_scene::Axis raw{0,1,0};
+            auto start=scene.direction(54,9,raw,110);
+            ::check(std::abs(start.x-.1)<1e-6,"entry did not use last world rifle direction");
+            scene.present(false,true,112,1.);
+            for(int n=1;n<=hz;n++){
+                double a=.0009*std::sin(n*8*6.2831853/hz);
+                auto view=scene.direction(54,9,{std::sin(a),std::cos(a),0},112+uint64_t(dt*n));
+                if(n>hz/2)::check(std::abs(view.x)<.0004,"stationary camera tremor");
+            }
+            auto sweep=scene.direction(54,9,{.5,std::sqrt(.75),0},1200);
+            ::check(std::abs(sweep.x-.5)<1e-7,"deliberate pan delayed");
+            scene.reset();scene.sample(54,.1f,.9949874f,0,1300);
+            scene.present(true,false,1302,1.);
+            ::check(scene.direction(55,10,raw,1310).x==0,"scope reused another rifle's entry");
+            scene.present(false,false,1312,1.);
+            ::check(scene.direction(54,9,raw,1315).x==0,"scope remembered a menu frame");
+            for(unsigned rear:{0u,1u}){
+                // The supported solve replaces a level entry one frame later.
+                const double a=19.6*.01745329252;
+                gx_scope_scene::Axis solved{std::sin(a),std::cos(a),0};
+                double pair[2][16]{};
+                for(auto& m:pair){
+                    m[0]=solved.y;m[1]=-solved.x;m[4]=solved.x;m[5]=solved.y;
+                    m[10]=m[15]=1;m[12]=3;m[13]=5;
+                }
+                pair[1-rear][12]+=.35*solved.x;pair[1-rear][13]+=.35*solved.y;
+                scene.reset();
+                scene.sample(54,0,1,0,2000);
+                scene.present(true,false,2000,1.);
+                scene.direction(54,9,raw,2010);
+                scene.present(false,true,2011,1.);
+                scene.align(pair,3,2020);
+                ::check(scene.direction(54,9,solved,2020).y>.99999,"support changed the entry view");
+                scene.align(pair,3,2030);
+                ::check(scene.aligned() && std::abs(pair[rear][4])<1e-7 &&
+                        std::abs(pair[rear][12]-3)<1e-7 && std::abs(pair[rear][13]-5)<1e-7 &&
+                        std::abs(pair[1-rear][12]-3)<1e-7 && std::abs(pair[1-rear][13]-5.35)<1e-7,
+                        "entry correction moved the pivot or distorted the pair");
+                ::check(std::abs(scene.direction(54,9,solved,2040).x-solved.x)<1e-7,"pan frozen after alignment");
+                scene.align(pair,3,2200);
+                scene.direction(54,9,raw,2200);
+                ::check(scene.aligned() && std::abs(pair[rear][4]+solved.x)<1e-6,
+                        "rendering hitch discarded alignment mid-panel");
+                scene.align(pair,1,2210);
+                ::check(!scene.aligned(),"scope kept stale correction after tracking loss");
+                scene.present(true,false,2220,1.);
+                ::check(!scene.aligned(),"scope correction survived release");
+            }
+            for(double zoom:{.6,1.}){
+                // Replay opposed pans with a quantized game-world solve. Check
+                // the change in frame step as well as position at the reversal.
+                scene.reset();scene.sample(54,0,1,0,3000);
+                scene.present(true,false,3000,zoom);
+                scene.direction(54,9,raw,3010);
+                scene.present(false,true,3011,zoom);
+                double pair[2][16]{};
+                scene.align(pair,3,3020);scene.direction(54,9,raw,3020);
+                scene.align(pair,3,3021);
+                double pos=0,prevStep=0,peakStepChange=0;
+                for(int i=1;i<=hz*4;++i){
+                    double yaw=i<3*hz ? .015*std::sin(i*6.283185307/(3*hz)) : 0;
+                    double q=std::round(yaw/.0008)*.0008;
+                    const auto v=scene.direction(54,9,{std::sin(q),std::cos(q),0},3020+uint64_t(i*dt));
+                    double step=v.x-pos;
+                    peakStepChange=std::max(peakStepChange,std::abs(step-prevStep));
+                    prevStep=step;pos=v.x;
+                    ::check(std::abs(pos-yaw)<.0015,"pan or reversal fell behind the scene");
+                }
+                ::check(peakStepChange<.00046 && std::abs(pos)<.00001,"full zoom pan stepped or drifted");
+                gx_scope_steady::Hand hand;
+                double peak=0;
+                for(int i=1;i<=hz*2;++i){
+                    double yaw=.0035*std::sin(i*8*6.2831853/hz);
+                    hand.sample({.3*std::sin(yaw),0,0,0,std::sin(yaw/2),0,std::cos(yaw/2)},i*period,zoom,true);
+                    if(i>hz)peak=std::max(peak,std::abs(2*hand.steady.qy));
+                }
+                ::check(peak<(zoom==1.?.00032:.0009),"native pose jitter under magnification");
+                gx_scope_steady::Hand settle;
+                settle.sample({0,0,0,0,0,0,1},period,zoom,true);
+                double lastYaw=0;
+                int response=0;
+                for(int i=1;i<=2*hz;++i){
+                    double desired=i<=hz ? .012 : 0.;
+                    settle.sample({.30*desired,0,0,0,std::sin(desired/2),0,std::cos(desired/2)},(i+1)*period,zoom,true);
+                    double yaw=2*std::atan2(settle.steady.qy,settle.steady.qw);
+                    if(!response && yaw>=.012*.90)response=int(dt*i+.5);
+                    ::check((i<=hz ? yaw>=lastYaw : yaw<=lastYaw) && yaw>=0 && yaw<=.0120001,
+                            "settling overshoot or reversal");
+                    ::check(std::abs(settle.steady.x-.30*yaw)<1e-7,"position and turn settled differently");
+                    lastYaw=yaw;
+                }
+                ::check(lastYaw<.00001 && (zoom==1. ? response>=365 && response<=415 : response>=205 && response<=245),
+                        "native settling time or recenter drift");
+                std::printf("Native scope %d Hz strength %.2f, 90 percent in %d ms\n",hz,zoom,response);
+                if(zoom==1. && hz==90){
+                    gx_scope_steady::Hand moving;
+                    const double speed=25.*3.141592653589793/180.;
+                    for(int n=0;n<=hz;++n){
+                        const double angle=speed*n/hz;
+                        moving.sample({0,0,0,0,std::sin(angle*.5),0,std::cos(angle*.5)},(n+1)*period,zoom,true);
+                    }
+                    const double delay=1000*(1.-2*std::atan2(moving.steady.qy,moving.steady.qw)/speed);
+                    ::check(delay>106 && delay<116,"medium pan delay outside response window");
+                    std::printf("Native 25 deg/s 90 Hz pan delay %.2f ms\n",delay);
+                }
+                gx_scope_steady::Hand stalled;
+                stalled.sample({0,0,0,0,0,0,1},period,zoom,true);
+                stalled.sample({.001,0,0,0,.00175,0,.99999847},period+156000000,zoom,true);
+                ::check(stalled.steady.qy<.0005,"hitch bypassed native smoothing");
+                hand.sample({.10,0,0,0,std::sin(.15),0,std::cos(.15)},(2*hz+1)*period,zoom,true);
+                ::check(std::abs(hand.steady.qy-std::sin(.15))<1e-6,"native sweep delayed");
+            }
+            double jitter[2]{},supportJitter[2]{};
             for(unsigned tight:{0u,1u}){
                 gx_scope_steady::Hand hand;
-                double inputEnergy=0,outputEnergy=0;
+                gx_scope_steady::Hand primary,fore;
+                gx_scope_steady::SupportLine line;
+                double inputEnergy=0,outputEnergy=0,lineEnergy=0;
                 for(int i=0;i<=2*hz;++i){
                     double angle=.0035*std::sin(2*3.141592653589793*8*i/hz);
                     GxPose raw{0,0,0,0,std::sin(angle*.5),0,std::cos(angle*.5)};
                     hand.sample(raw,int64_t(i+1)*1000000000/hz,tight);
-                    if(i>hz){inputEnergy+=angle*angle;outputEnergy+=std::pow(2*std::atan2(hand.steady.qy,hand.steady.qw),2);}
+                    GxPose rear{};rear.qw=1;
+                    GxPose front=rear;front.x=.5*std::sin(angle);front.z=-.5*std::cos(angle);
+                    primary.sample(rear,hand.time,tight);fore.sample(front,hand.time,tight);
+                    auto support=fore.steady;
+                    line.apply(0,primary.steady,support,tight);
+                    if(i>hz){
+                        inputEnergy+=angle*angle;
+                        outputEnergy+=std::pow(2*std::atan2(hand.steady.qy,hand.steady.qw),2);
+                        lineEnergy+=std::pow(std::atan2(support.x,-support.z),2);
+                    }
                 }
                 jitter[tight]=std::sqrt(outputEnergy/inputEnergy);
+                supportJitter[tight]=std::sqrt(lineEnergy/inputEnergy);
+            }
+            // Slower wrist sway and two-hand positional tremor at native base and maximum zoom.
+            for(double zoom:{.60,1.}){
+                gx_scope_steady::Hand hand,fore;gx_scope_steady::SupportLine line;
+                double rawEnergy=0,gripEnergy=0,supportEnergy=0;
+                for(int i=0;i<4*hz;++i){
+                    const double rad=.012*std::sin(2*3.141592653589793*2*i/hz);
+                    GxPose p{};p.qy=std::sin(rad*.5);p.qw=std::cos(rad*.5);
+                    hand.sample(p,(i+1)*period,zoom);
+                    GxPose rear{};rear.qw=1;
+                    auto front=rear;front.x=.4*std::sin(rad);front.z=-.4*std::cos(rad);
+                    fore.sample(front,(i+1)*period,zoom);
+                    front=fore.steady;line.apply(0,rear,front,zoom);
+                    if(i>hz){
+                        rawEnergy+=rad*rad;
+                        gripEnergy+=std::pow(2*std::atan2(hand.steady.qy,hand.steady.qw),2);
+                        supportEnergy+=std::pow(std::atan2(front.x,-front.z),2);
+                    }
+                }
+                const double residual=std::sqrt(std::max(gripEnergy,supportEnergy)/rawEnergy);
+                std::printf("SCOPE %d Hz at %.0f%% strength, worst two-Hz sway %.1f%%\n",hz,zoom*100,100*residual);
+                ::check(residual<(zoom==1 ? .19 : .53),"scope retained excess slow sway");
             }
             for(double zoom:{0.,1.}){
                 gx_scope_steady::Hand hand;
@@ -66,14 +219,50 @@ struct HapticTestRuntime {
                     if(i==2*hz){hold=yaw;supportHold=across;}
                     if(i==3*hz)::check(std::abs(yaw)<.6 && std::abs(across)<.01,"return sweep changed the scope origin");
                 }
-                double expected=6*(1-.58*zoom);
-                ::check(std::abs(hold-expected)<.02 && std::abs(supportHold-expected)<.02,"scope returned to full travel while held");
+                double expected=std::max(6*(1-.58*zoom),6.-1.25);
+                ::check(std::abs(hold-expected)<.04 && std::abs(supportHold-expected)<.02,"scope returned to full travel while held");
                 std::printf("SCOPE %d Hz %.0f%% zoom: 6 deg sweep and hold, grip %.2f deg, two-hand line %.2f deg\n",hz,zoom*100,hold,supportHold);
             }
-            ::check(jitter[1]<.3 && jitter[1]<jitter[0],"scope tremor or zoom response");
+            ::check(jitter[1]<.05 && supportJitter[1]<.05 && jitter[0]>.53 && jitter[0]<.56,"scope tremor or zoom response");
+            std::printf("SCOPE two-hand residual at full zoom %.1f%%\n",100*supportJitter[1]);
             std::printf("SCOPE replay %d Hz, residual 8 Hz tremor wide %.1f%% tight %.1f%%\n",hz,100*jitter[0],100*jitter[1]);
         }
         Session s{L"Local\\GTAVXR.OfflineAimReplay"};s.begun=s.visible=s.anchored=true;s.state=XR_SESSION_STATE_FOCUSED;s.space=(XrSpace)10;
+        s.head_space=(XrSpace)11;s.scopePanelEye.swap=(XrSwapchain)12;
+        s.scopePanelWidth=1920;s.scopePanelHeight=1080;
+        for(unsigned eyes:{1u,2u,3u}){
+            for(double width:{60.,80.,110.}){
+                GxScopePanel request{sizeof(request),1,eyes,0,width,1.};
+                ::check(s.set_scope_panel(&request),"scope request rejected");
+                XrCompositionLayerQuad quad{};
+                s.scope_panel_layer(quad);
+                ::check(quad.space==s.head_space && quad.pose.position.x==0 && quad.pose.position.y==0 &&
+                    quad.pose.position.z==-1 && quad.pose.orientation.w==1 && quad.pose.orientation.x==0 &&
+                    quad.pose.orientation.y==0 && quad.pose.orientation.z==0 &&
+                    quad.eyeVisibility==gx_scope_panel::visibility(eyes) && quad.subImage.swapchain==s.scopePanelEye.swap,
+                    "scope centre, orientation, eye or image changed");
+                s.reset_frame_presentation();
+            }
+        }
+        std::puts("PASS headset-centred scope quad for all three eye masks and three widths");
+        {
+            unsigned char object[0x48]{},info[0x60]{},snapshot[0x40]{};
+            const unsigned weapon=0x05fc3c11;
+            auto obj=reinterpret_cast<uintptr_t>(object),data=reinterpret_cast<uintptr_t>(info);
+            const unsigned group=0xb7bbd827;
+            std::memcpy(object+0x40,&data,sizeof(data));std::memcpy(info+0x10,&weapon,sizeof(weapon));
+            std::memcpy(info+0x5c,&group,sizeof(group));
+            std::memcpy(snapshot,&obj,sizeof(obj));
+            double raw[]={0.,1.,0.},right[3]{},forward[3]{},up[3]{};
+            std::memcpy(snapshot+0x28,raw,sizeof(raw));
+            auto time=GetTickCount64();
+            gx_scope_scene::scene.reset();gx_scope_scene::scene.sample(weapon,.1,std::sqrt(.99),0,time);
+            gx_scope_scene::scene.present(true,false,time,1.);
+            ::check(gx_scope_scene::snapshotBasis(snapshot,right,forward,up) && std::abs(forward[0]-.1)<1e-7 &&
+                    up[2]>.999999 && std::abs(right[2])<1e-8,"native snapshot missed barrel or tilted horizon");
+            gx_scope_scene::scene.reset();
+            std::puts("PASS native snapshot camera reads matching world rifle and levels reticle");
+        }
         auto& a=s.actions;a.synced=true;a.poseState=trackedPose;a.locateSpace=scopeLocate;
         for(unsigned h=0;h<2;++h){a.gripSpaces[h]=(XrSpace)(uintptr_t)(1+h);a.aimSpaces[h]=(XrSpace)(uintptr_t)(3+h);}
         const double camera[]={1.,0,0,0, 0,0,1.,0, 0,-1.,0,0, 0,0,0,1.};
@@ -89,7 +278,7 @@ struct HapticTestRuntime {
             s.note_scope_frame(true,active?3:0,32,f.display_time);
         };
         sample(1,0,true,false);sample(2,0,true,true);sample(3,.25,true,false);
-        ::check(grip.local[1].qy>0 && grip.local[1].qy<.001,"native scope grip not filtered");
+        ::check(std::abs(grip.local[1].qy-std::sin(.125*.01745329252))<1e-7,"native scope changed physical grip");
         for(bool firstAim:{true,false}){
             sample(int(f.id)+1,-.25,true,firstAim);
             const auto& g=grip.local[1];const auto& p=aim.local[1];
@@ -367,6 +556,152 @@ int main(int argc,char** argv) {
     using namespace native_xr;
     using namespace gx_eye_chain;
     {
+        Session session{L"Local\\GTAVXR.OfflineControlsReplay"};
+        session.running=session.anchored=true;
+        session.state=XR_SESSION_STATE_FOCUSED;
+        auto& a=session.actions;
+        a.psvr2=!quest;a.questSystem=quest;
+        a.stickActive=a.triggerActive=a.gripActive=3;
+        gx_loco::Mapping mapping;
+        for(unsigned frame=0;frame<120;++frame){
+            GxInput sample{};sample.size=sizeof(sample);sample.version=1;sample.head_valid=1;sample.active_hands=3;sample.sequence=frame+1;
+            sample.stick[0][1]=.68f;
+            sample.stick[0][0]=frame<60 ? .25f : -.25f;
+            sample.trigger[1]=frame>=10 && frame<75 ? 1.f : 0.f;
+            sample.buttons=(frame==35 || frame==75 || frame==90) ? GX_Y : 0;
+            const auto before=sample;
+            a.remap.apply(sample,!quest,false,0,quest);
+            session.finish_input(sample);
+            check(sample.stick[0][0]==before.stick[0][0] && sample.stick[0][1]==before.stick[0][1],
+                  "on-foot movement changed during input routing");
+            check(sample.trigger[1]==before.trigger[1] && (sample.buttons&GX_Y)==(before.buttons&GX_Y),
+                  "on-foot trigger or Triangle/Y edge consumed");
+            const auto pad=mapping.map(sample,frame/90.,false,false);
+            check(pad.ly<0 && (frame<60 ? pad.lx>0 : pad.lx<0) &&
+                  pad.y==(before.buttons ? 255 : 0) && pad.rt==(before.trigger[1] ? 255 : 0),
+                  "on-foot virtual pad dropped movement or a button edge");
+        }
+        std::puts("PASS on-foot movement, Triangle/Y and trigger passthrough across 120 frames");
+    }
+    {
+        using namespace gx_hand_context;
+        gx_support105::Snapshot pub{};
+        gx_prop::Hands props;
+        GxInput in{};in.head_valid=1;in.active_hands=3;in.stick[0][1]=1;in.buttons=GX_Y;
+        pub.epoch=9;pub.generation=10;pub.mask=3;
+        int64_t time=1000000000;uint64_t tick=100;
+        std::string trace;
+        for(unsigned h=0;h<2;++h){
+            pub.owners[h]=PHYSICS;pub.tokens[h]=709;
+            auto& c=pub.hands[h];c.owner=PHYSICS;c.action=RELEASE;c.hand=h;
+            c.input=HAND_GRIP_RELEASE;c.identityEpoch=pub.epoch;c.generation=pub.generation;
+            c.targetId=709;c.targetRevision=1;c.canExecute=c.availabilityKnown=true;
+            copyLabel(c.label,64,"Release object");copyLabel(c.binding,96,"Grip");
+            in.grip[h]=1;
+            auto frame=[&](double x,double y,unsigned valid=3,int ms=11){
+                time+=ms*1000000LL;tick+=ms;
+                pub.sequence=c.sequence=++in.sequence;
+                const auto before=in;
+                props.observe(&pub,in,3,quest,tick,[&](std::string line){trace=line;});
+                GxPose visual[2]{};visual[h]={x,y,0,0,0,0,1};
+                props.apply(valid,time,tick,visual);
+                check(!std::memcmp(&in,&before,sizeof(in)),"prop tracking changed a button or axis");
+                check(!props.hand[1-h].owner.id,"other hand acquired object");
+                return visual[h];
+            };
+            frame(0,0);
+            auto jitter=frame(.001,0);
+            check(jitter.x>0 && jitter.x<.001 && !props.hand[h].moving,"stationary jitter");
+            frame(0,0,0);
+            check(!props.hand[h].last && frame(.01,0).x==.01,"missing hand inferred");
+            check(frame(.011,0,3,90).x==.011 && props.hand[h].gaps==2,"stall blended across frames");
+            check(frame(.40,0).x==.40 && props.hand[h].gaps==3,"tracking discontinuity");
+            for(int k=1;k<=50;++k){
+                double x=.4+.004*k,y=.09*std::sin(k*.06);
+                auto v=frame(x,y);
+                check(v.x==x && v.y==y,"deliberate hand movement delayed");
+            }
+            check(props.hand[h].translated,"translation missed");
+            in.grip[h]=0;frame(.6,.1);
+            check(!props.hand[h].owner.id && trace.find("gaps=3 translated=1")!=std::string::npos,"release retained stale motion");
+            std::puts(trace.c_str());
+            in.grip[h]=1;
+            pub.owners[h]=MENU;frame(0,0);check(!props.hand[h].owner.id,"menu captured as a prop");
+            pub.owners[h]=PHYSICS;frame(0,0);
+            check(!gx_prop::held(pub,in.sequence+3,h).id,"stale hand claim");
+            GxPose sample[2]{};props.apply(3,time+90000000,tick+90,sample);
+            check(!props.hand[h].owner.id,"stale input lease survived");
+            in.grip[h]=0;pub.owners[h]=FREE;
+        }
+        std::puts("PASS world-prop jitter, movement, gaps, control passthrough, ownership, release and timeout");
+    }
+    {
+        auto& trace=gx_drive_trace::recorder;
+        const uint64_t start=gx_drive_trace::clockUs();
+        check(!trace.active() && trace.control(1,start)==30,"trace start");
+        trace.device(quest?"Quest 3":"playstation_vr2","offline, test","left=test right=test");
+        const wchar_t* folder=L".";
+        const char* vehicle="42,DEMO,Bicycle,driver,5,.2,5,0,.7,2,.4,0,0";
+        gx_drive_trace::Input in;in.controller=quest?2:1;in.vehicle=42;in.mode=2;in.held=3;
+        in.sensitivity=100;in.target=.65;in.command=.3;in.settled=true;
+        check(trace.poll(start,folder,vehicle,true)==1,"trace poll");
+        uint64_t us=start;
+        for(unsigned i=1;i<=180;++i){
+            us+=i<=90?11111:22222;
+            in.sequence=i;in.stamp=us-1500;in.tracked=i==42?1:3;
+            if(i==98)check(trace.control(2,us)==29,"mark restarted trace");
+            trace.frame(in,us,i,1000./90);
+            if(i%4==0)check(trace.poll(us,folder,vehicle,true)==1,"early trace stop");
+        }
+        check(trace.control(1,start+29000000)==1,"repeated start extended trace");
+        trace.frame(in,start+30000001,181,11);
+        check(trace.poll(start+30000100,folder,vehicle,true)==-1 && !trace.active(),"trace expiry");
+        const auto path=std::string("driving-")+std::to_string(start)+".csv";
+        std::ifstream file(path);
+        std::string line;std::getline(file,line);
+        auto commas=std::count(line.begin(),line.end(),',');
+        unsigned rows=0;
+        while(std::getline(file,line) && line[0]!='#'){
+            ++rows;
+            check(std::count(line.begin(),line.end(),',')==commas,"malformed CSV");
+            check(line.find(quest?"Quest 3,offline  test":"playstation_vr2,offline  test")!=std::string::npos,"missing headset");
+            if(rows==42)check(line.find("lost_tracking")!=std::string::npos,"unflagged pose gap");
+            if(rows==180)check(line.find("slow_pair")!=std::string::npos && line.find("45.000")!=std::string::npos,"missing FPS change");
+        }
+        check(rows==180 && line.find("marks=1")!=std::string::npos && line.find("queue_drops=0")!=std::string::npos,"missing trace or summary");
+        file.close();std::remove(path.c_str());
+        check(trace.control(1,start+31000000)==30 && trace.poll(start+31000000,nullptr,vehicle,false)==-2,"trace failure");
+        std::puts("PASS driving trace timing, profiles, 90 to 45 pairs/s, grip loss, marker, CSV, expiry and save failure");
+    }
+    {
+        using Guard=ready078::Continuity;
+        Guard guard;
+        pose075::Pose origin{.073,1.695,-.027,0,.6,0,.8};
+        int64_t time=0;
+        auto sample=[&](double x,double y,double z,double ipd=.064){
+            time+=11111111;
+            return guard.observe({pose075::Pose{x-ipd*.5,y,z},pose075::Pose{x+ipd*.5,y,z}},time,origin);
+        };
+        check(sample(.073,1.695,-.027)==Guard::Normal,"initial pose");
+        check(guard.discontinuous({.34,-4.138,2.41},time+11111111),"predictive input jump");
+        check(sample(.34,-4.138,2.41)==Guard::Wait && sample(.073,1.695,-.027)==Guard::Normal &&
+            origin.y==1.695 && !guard.pending,"single bad pose must not recenter");
+        check(sample(.34,-4.138,2.41)==Guard::Wait && sample(.44,-3.89,2.52)==Guard::Wait,"settle after jump");
+        guard.lost();
+        check(sample(.44,-3.89,2.52)==Guard::Wait && sample(.44,-3.89,2.52)==Guard::Wait &&
+            sample(.44,-3.89,2.52,.2)==Guard::Wait,"lost or invalid stereo cannot confirm");
+        check(sample(.44,-3.89,2.52)==Guard::Wait && sample(.44,-3.89,2.52)==Guard::Wait &&
+            sample(.44,-3.89,2.52)==Guard::Rebase && std::abs(origin.y+3.89)<1e-6,"first LOCAL displacement");
+        time+=5000000000LL;
+        check(sample(0,0,0)==Guard::Wait && sample(0,0,0)==Guard::Wait && sample(0,0,0)==Guard::Rebase &&
+            std::abs(origin.y)<1e-6 && std::abs(origin.x)<1e-6 && std::abs(origin.z)<1e-6 &&
+            origin.qy==.6 && origin.qw==.8,"runtime return after loss of focus");
+        for(int i=0;i<100;++i)check(sample(.025*i,-.01*i,0)==Guard::Normal,"walking and crouching");
+        time+=3000000000LL;
+        check(sample(0,0,0)==Guard::Normal && std::abs(origin.y)<1e-6,"walking during dashboard");
+        std::puts("PASS XR origin jumps, transient outlier, stereo validation, focus, walking and crouching");
+    }
+    {
         FootWristTargets sample;
         GxHandTargets hands{};
         hands.valid_mask=3;hands.world[0][12]=-1.;hands.world[1][12]=2.;
@@ -394,6 +729,73 @@ int main(int argc,char** argv) {
     Session xr{replayChannel.c_str()};
     xr.running=xr.anchored=true; xr.state=XR_SESSION_STATE_FOCUSED;
     xr.actions.psvr2=!quest; xr.actions.questSystem=quest; xr.actions.stickActive=2; stealthOnFoot=true;
+    {
+        using namespace gx_camera;
+        float axes[3]{};
+        const auto beforeMenu=nativeDuckBlockedUntil.load();
+        const unsigned oldTriggers=xr.actions.triggerActive,oldSticks=xr.actions.stickActive;
+        xr.actions.triggerActive=xr.actions.stickActive=3;
+        auto sampleCamera=[&](float trigger,unsigned buttons=0,float pan=0,float tilt=0,float zoom=0){
+            GxInput in{};in.active_hands=3;in.head_valid=1;in.trigger[1]=trigger;in.buttons=buttons;
+            in.stick[1][0]=pan;in.stick[1][1]=tilt;in.stick[0][1]=zoom;
+            crouchReportMs=GetTickCount64();xr.finish_input(in);
+            return in;
+        };
+        auto readCamera=[&](int view){return missionCamera.poll(view,axes,GetTickCount64());};
+        check(sampleCamera(.8f).trigger[1]==.8f && !readCamera(OpenGlasses),"idle camera captured gameplay");
+        check(!sampleCamera(1).trigger[1] && readCamera(OpenGlasses)==Live,"held RT opened glasses");
+        sampleCamera(0);
+        check(!sampleCamera(1).trigger[1] && readCamera(OpenGlasses)==(Live|Press),"no open edge");
+        check(!readCamera(Glasses),"open edge crossed view change");
+        sampleCamera(1);sampleCamera(1);
+        check(readCamera(Glasses)==Live,"opening also took a picture");
+        sampleCamera(0);
+        auto click=sampleCamera(0,GX_A,.8f,-.9f,1);
+        check(!click.buttons && !click.stick[0][1] && !click.stick[1][0] && !click.stick[1][1],
+              "camera axes escaped into movement");
+        check(readCamera(Glasses)==(Live|Press) && axes[0]==.8f && axes[1]==.9f && axes[2]==-1,
+              "missing shutter, pan, tilt or zoom");
+        check(!(takeStealthControls(16|64|128|reportResults,GetTickCount64())&(1|4|8|16|32|64)),
+              "shutter jumped, crouched, sprinted or confirmed results");
+        sampleCamera(0,GX_A);check(readCamera(Glasses)==Live,"held A repeated");
+        sampleCamera(0);sampleCamera(.9f);sampleCamera(0);
+        check(readCamera(Glasses)==(Live|Press) && readCamera(Glasses)==Live,"short shutter lost or doubled");
+        xr.panel=true;sampleCamera(1);check(!readCamera(Glasses),"panel leaked camera action");
+        xr.panel=false;sampleCamera(1);check(readCamera(Glasses)==Live,"resume carried RT");
+        readCamera(Phone);sampleCamera(0);
+        check(sampleCamera(0,GX_A).buttons==GX_A && readCamera(Phone)==Live,"native phone A replaced");
+        sampleCamera(0);
+        check(sampleCamera(.9f,GX_A).buttons==GX_A && readCamera(Phone)==Live,"phone A and RT double press");
+        sampleCamera(0);
+        check(!sampleCamera(.9f).trigger[1] && readCamera(Phone)==(Live|Press),"phone RT shutter");
+        readCamera(Off);
+        check(!sampleCamera(.9f).trigger[1] && !sampleCamera(0).trigger[1] && sampleCamera(.9f).trigger[1]==.9f,
+              "held trigger leaked on camera close or failed to re-arm");
+        readCamera(Video);sampleCamera(0);
+        sampleCamera(1,0,-.6f,.4f,-.3f);
+        check(readCamera(Video)==Live && axes[0]==-.6f && axes[1]==-.4f && axes[2]==.3f,
+              "video did not pan or sent a still shutter");
+        xr.actions.remap.shiftLatch=true;
+        sampleCamera(0,0,.5f);check(!readCamera(Video),"D-pad shift panned camera");
+        xr.actions.remap.shiftLatch=false;readCamera(Off);
+        missionCamera.reset();xr.actions.triggerActive=oldTriggers;xr.actions.stickActive=oldSticks;
+        check(nativeDuckBlockedUntil.load()>beforeMenu,"VR menu did not start the normal duck guard");
+        nativeDuckBlockedUntil=beforeMenu; // isolate the next no-menu locomotion replay
+        Input timed;
+        GxInput in{};in.active_hands=3;
+        timed.poll(Glasses,axes,100);timed.route(in,true,2,3,101);
+        in.trigger[1]=1;timed.route(in,true,2,3,102);
+        in.trigger[1]=0;timed.route(in,true,0,3,103);
+        check(timed.poll(Glasses,axes,104)==Live,"lost tracking retained a pending shutter");
+        in.trigger[1]=1;timed.route(in,true,2,3,105);
+        check(timed.poll(Glasses,axes,106)==Live,"held RT on reconnect");
+        in.trigger[1]=0;timed.route(in,true,2,3,110);
+        in.trigger[1]=1;timed.route(in,true,2,3,111);
+        check(!timed.poll(Glasses,axes,260),"expired request replayed");
+        in.trigger[1]=0;timed.route(in,true,2,3,261);
+        in.trigger[1]=1;check(!timed.route(in,true,2,3,401) && in.trigger[1]==1,"stale camera consumed gameplay");
+        std::puts("PASS mission camera open, release, shutter, phone, video, input isolation and expiry");
+    }
     auto gait=[&](float x,float y,unsigned buttons=0){
         crouchReportMs=GetTickCount64();
         GxInput in{};in.head_valid=1;in.active_hands=3;in.buttons=buttons;
@@ -406,6 +808,15 @@ int main(int argc,char** argv) {
           gait(0,.88f,GX_A)==12 && gait(0,.84f,GX_A)==8 && gait(0,0)==0,"sprint direction, threshold or primary binding");
     check(gait(0,1)==4 && !readFootSprint(GetTickCount64()+125) && !takeStealthControls(16|32,GetTickCount64()),
           "stale or legacy sprint signal");
+    check(gait(0,.6f)==0 && takeStealthControls(16|64|reportApproach,GetTickCount64())==approachForward &&
+          !takeStealthControls(16|64|reportApproach,GetTickCount64()+130),"walk report leaked into crouch or expired late");
+    check(gait(0,1)==4 && takeStealthControls(16|64|reportApproach,GetTickCount64())==(approachForward|4),
+          "forward sprint missing approach report");
+    check(gait(.8f,.65f)==0 && !takeStealthControls(16|reportApproach,GetTickCount64()),"strafe started climb approach");
+    xr.panel=true;
+    check(!gait(0,1) && !takeStealthControls(16|reportApproach,GetTickCount64()),"panel started climb approach");
+    xr.panel=false;
+    std::puts("PASS forward report isolated from sprint, crouch, strafe, menu and stale inputs");
     seatSeated=true;check(gait(0,1,GX_A)==0,"seated throttle became sprint");seatSeated=false;
     xr.actions.modifierActive=true;check(gait(0,1)==0,"D-pad chord sprinted");xr.actions.modifierActive=false;
     xr.actions.stickActive=2;check(gait(0,1)==0,"missing left stick sprinted");
@@ -455,6 +866,39 @@ int main(int argc,char** argv) {
     check(!jump(0) && !jump(GX_LCLICK|GX_A) && !jump(GX_A),"chord became jump on release");
     check(!jump(0) && jump(GX_A),"gameplay jump failed to rearm");
     std::puts("PASS native confirm preserved in VR menus, held confirm on return, fresh gameplay jump and right-only input");
+    auto results=[&](unsigned buttons,unsigned hands=3,int state=reportResults){
+        GxInput in{};in.active_hands=hands;in.buttons=buttons;in.head_valid=1;
+        xr.finish_input(in);
+        check(in.buttons==buttons,"results changed ordinary menu input");
+        return takeStealthControls(state,GetTickCount64())&(resultAccept|resultExpand);
+    };
+    check(!results(0) && results(GX_A,2,16|128|reportResults)==resultAccept &&
+        !results(GX_A,2) && !results(GX_A,2),"continue repeated while held");
+    seatSeated=true;
+    check(!results(0) && results(GX_X,1)==resultExpand && !results(GX_X,1),"seated expand");
+    check(!results(0) && results(GX_A)==resultAccept && !results(0) &&
+        results(GX_X)==resultExpand && !results(0),"seated continue/expand");
+    check(!results(GX_A|GX_X) && !results(GX_A) && !results(0),"chord leaked into continue");
+    check(!results(GX_A,1) && !results(GX_A,3) && !results(0),"untracked hand accepted");
+    check(!results(GX_X,3,16|128) && !results(0),"old companion received result input");
+    trainer.visible=1;xr.set_overlay(trainer);
+    check(!results(GX_A),"trainer confirmation reached results");
+    trainer.visible=0;xr.set_overlay(trainer);
+    check(!results(GX_A) && !results(0),"trainer close carried over");
+    xr.cheekyMenuOpen=true;check(!results(GX_X),"Cheeky reached results");xr.cheekyMenuOpen=false;
+    xr.panel=true;check(!results(0) && !results(GX_A),"panel reached results");xr.panel=false;
+    xr.actions.remap.shiftLatch=true;check(!results(0) && !results(GX_X),"D-pad reached results");
+    xr.actions.remap.shiftLatch=false;
+    GxInput pulse{};pulse.active_hands=3;xr.sampleResultPress(pulse,true,1000);
+    pulse.buttons=GX_X;xr.sampleResultPress(pulse,true,1001);
+    pulse.buttons=0;xr.sampleResultPress(pulse,true,1002);
+    check(takeStealthControls(reportResults,1041)==resultExpand && !takeStealthControls(reportResults,1042),
+          "short tap lost or replayed across a vehicle tick");
+    pulse.buttons=GX_A;xr.sampleResultPress(pulse,true,2000);
+    check(!takeStealthControls(reportResults,2121),"stale result press");
+    seatSeated=false;
+    check(!jump(0) && jump(GX_A),"jump unavailable after results");
+    std::puts("PASS endscreen A/X, seated and on foot, short tap, held release, tracking, overlays and legacy companion");
     weaponFeedback(0,0,false,GetTickCount64());
     xr.actions.psvr2=xr.actions.questSystem=false;
     check(foot(0,GX_LCLICK)==0,"other controller duck disabled");
@@ -481,6 +925,8 @@ int main(int argc,char** argv) {
     xr.actions.psvr2=!quest;xr.actions.questSystem=quest;
     xr.actions.triggerActive=xr.actions.gripActive=3;
     auto brakeSweep=[&](int vehicle){
+        auto& recording=gx_drive_trace::recorder;
+        check(recording.control(1,gx_drive_trace::clockUs())==30,"vehicle trace did not arm");
         auto now=GetTickCount64();
         check(driverBrake.read(vehicle,now)==0,"unexpected brake before squeeze");
         HANDLE mapping=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(gx_sense::Channel),replayChannel.c_str());
@@ -496,10 +942,14 @@ int main(int argc,char** argv) {
             const float throttle=vehicle==21 ? .8f : 0.f;
             in.trigger[1]=throttle;
             xr.finish_input(in);
+            check(xr.traceInput.vehicle==vehicle && xr.traceInput.mode==(vehicle==17 ? 2u : 1u) &&
+                  xr.traceInput.controller==(quest?2u:1u) && xr.traceInput.trigger[0]==value &&
+                  xr.traceInput.held==(vehicle==17 ? 3u : 2u),"driving trace missed controller, brake, route or grips");
             check(in.trigger[0]==0 && in.trigger[1]==throttle && driverBrake.read(vehicle,GetTickCount64())==value &&
                   in.grip[1]==0 && !xr.carControls.aiming() && !bikeAimVehicle,
                   "braking leaked host aim, equipped a weapon or lost analog travel");
         }
+        check(recording.poll(gx_drive_trace::clockUs(),nullptr,"",false)==-2,"vehicle trace did not reset");
         check(xr.senseBridge.active==!quest,"unexpected haptic route on brake");
         if(!quest && vehicle==17){
             gx_sense::Frame f{};
@@ -685,6 +1135,36 @@ int main(int argc,char** argv) {
     check(!heldExit.grip[1] && !heldExit.trigger[1] && !heldExit.trigger[0],"inactive actions falsely rearmed after exit");
     footRead(0,.1f,3);
     check(footRead(1,0,3).trigger[1]==0 && footRead(0,.9f,3).trigger[1]==.9f,"fresh on-foot input");
+    seatSeated=true;
+    xr.carChord=false;
+    xr.reset_wheel(21);passengerSeatTick=GetTickCount64();
+    heldExit=footRead(1,.8f,3);
+    check(!heldExit.grip[1] && !heldExit.trigger[1],"no neutral passenger sample");
+    heldExit=footRead(1,.8f,3);
+    check(heldExit.grip[1]==1 && !heldExit.trigger[1] && !heldExit.trigger[0],"passenger grip or trigger isolation");
+    footRead(0,0,3);
+    xr.reset_wheel(21);passengerSeatTick=GetTickCount64()-300;
+    footRead(1,0,3);
+    check(!footRead(1,0,3).grip[1],"stale passenger report bypassed exit guard");
+    footRead(0,0,3);
+    xr.reset_wheel(21);passengerSeatTick=GetTickCount64();
+    footRead(1,0,0);
+    check(!footRead(1,0,3).grip[1],"untracked passenger grip crossed handoff");
+    footRead(0,0,3);
+    check(footRead(1,0,3).grip[1]==1 && footRead(0,0,3).grip[1]==0,"passenger hold release");
+    xr.carChord=true;xr.gripLatchEnabled=true;
+    check(footRead(1,0,3).grip[1]==0 && footRead(0,0,3).grip[1]==0,"passenger RG alone equipped");
+    auto draw=footRead(1,.8f,3);
+    check(draw.grip[1]==1 && !draw.trigger[1],"passenger draw chord leaked");
+    check(!footRead(0,.8f,3).trigger[1] && footRead(0,0,3).grip[1]==1,"passenger chord release");
+    xr.gripLatchEnabled=false;
+    check(footRead(1,0,3).grip[1]==1 && footRead(0,0,3).grip[1]==1,"passenger RG alone holstered");
+    check(footRead(0,.8f,3).trigger[1]==.8f && footRead(0,0,3).grip[1]==1,"passenger fresh RT");
+    auto putAway=footRead(1,.8f,3);
+    check(!putAway.grip[1] && !putAway.trigger[1] && !footRead(0,0,3).grip[1],"passenger holster leaked");
+    passengerSeatTick=0;footRead(0,0,3);
+    std::puts("PASS passenger chord and hold modes independent of wheel latch");
+    std::puts("PASS passenger grip handoff, stale reports, tracking loss and held trigger isolation");
     seatSeated=true;xr.reset_wheel(21);carRead(0,.1);
     float gameTrigger=0,gameStick=0;
     auto frame=[&](float r1,float r2,float throttle=0.f){
@@ -719,6 +1199,30 @@ int main(int argc,char** argv) {
     frame(0,0);
     check(!drivebyTarget.read(21,aimRay,1242) && drivebyTarget.readStick(21,GetTickCount64())==2.f,"holster retained aim or throttle");
     check(!fireInput(GetTickCount64()+130),"stale fire permission");
+    // Same car, different player. A passenger claim cannot use a driver's ray
+    // or inherit a previous passenger's trigger ownership.
+    carDriverTick=0;passengerSeatTick=GetTickCount64();
+    frame(0,0);
+    passengerRequest=(GetTickCount64()<<32)|451;
+    check(frame(1,.8f)==4 && !gameTrigger,"passenger draw reached trigger consumer");
+    check(frame(0,.8f)==4 && !gameTrigger,"passenger held draw became action");
+    check(frame(0,0)==4 && xr.drivebyOwner==-451,"passenger did not own tracked input");
+    drivebyTarget.publish(-451,sideAim,GetTickCount64());
+    check(!drivebyTarget.claimFire(-451,aimRay,GetTickCount64()),"passenger accepted an unclaimed trigger");
+    check(frame(0,.8f,-.7f)==6 && gameTrigger==0 && gameStick==-.7f &&
+          drivebyTarget.claimFire(-451,aimRay,GetTickCount64()) && aimRay[3]==112 &&
+          !drivebyTarget.claimFire(21,aimRay,GetTickCount64()),"passenger shot or driver isolation");
+    drivebyTarget.publish(-451,nullptr,GetTickCount64());
+    check(frame(0,.8f)==6 && gameTrigger>.7f && !drivebyTarget.claimFire(-451,aimRay,GetTickCount64()),
+          "lost tracking swallowed passenger attack");
+    passengerRequest=(GetTickCount64()<<32)|452;
+    frame(0,.8f);
+    check(!drivebyTarget.claimFire(-451,aimRay,GetTickCount64()) &&
+          !drivebyTarget.claimFire(-452,aimRay,GetTickCount64()),"character inherited stale aim");
+    frame(0,0);
+    check(!(frame(1,.8f)&2) && !gameTrigger,"passenger holster reached trigger consumer");
+    passengerRequest=0;passengerSeatTick=0;carDriverTick=GetTickCount64();
+    frame(0,0);
     gx_support105::Snapshot phone{};
     phone.sequence=50;phone.mask=3;phone.owners[1]=gx_hand_context::PHONE;
     xr.supportPublication=&phone;

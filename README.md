@@ -10,11 +10,11 @@ Play GTA V Legacy Story Mode in VR with native stereoscopic rendering, six-degre
 
 ## PSVR2 fork for GTAVXR 1.0.5
 
-Use the Windows switcher to try the driving update on PSVR2 Sense or Quest 3 with your existing Suite profile. It adds toggle grips, motorcycle and bicycle rider fit, per-hand engine feedback, and left-stick throttle while aiming or using the phone. The phone appears in the tracked hand on motorcycles and bicycles. The same switcher restores upstream. [Download the PSVR2 release](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.8) · [Install and ride](docs/PSVR2.md)
+**[Get PSVR2.9 for Sense and Quest Touch](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.9)** · [Install, upgrade and restore](docs/releases/PSVR2.9.md) · [Story Mode tracker](docs/STORY_MODE.md)
+
+PSVR2.9 adds mission camera, passenger and character transition improvements, driving diagnostics and [VisualV original textures](tools/psvr2-release/VisualV.md). Use **Mods → Add mod** with the modified Original ZIP or the main VisualV 1.0.630 OIV. The full package also includes guided VisualV and [MVGA setup](tools/psvr2-release/MVGA-README.md). Enable one graphics pack per profile.
 
 PSVR2.8 adds body-relative walking and standing turns, compact weapon poses, manual reload feedback, optional Sense trigger effects, and an automatic installer. [Changes and setup](docs/releases/PSVR2.8.md)
-
-PSVR2.8 includes an optional [MVGA installer](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.8/GTAVXR-MVGA-Setup.exe). It finds moved libraries and imports the original 2.65 ZIP or reuses an existing card. [Setup and restore instructions](tools/psvr2-release/MVGA-README.md)
 
 PSVR2.7 adds an optional DriveV 7.5 Legacy handling import for cars and bikes. [DriveV setup and rollback](docs/releases/PSVR2.7.md)
 

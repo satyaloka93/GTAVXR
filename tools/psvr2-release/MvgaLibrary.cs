@@ -15,7 +15,11 @@ using GtavxrSuite.Content;
 // Reuse the published launcher's location resolver, card importer, locks and
 // verified blob store. All game content stays on the player's machine.
 internal sealed class MvgaLibrary {
-    const string Card="mvga-2-65-vr", Version="gtavxr-1-0-5";
+    const string Version="gtavxr-1-0-5";
+#if VISUALV
+    const string Card="visualv-1-630-original";
+#else
+    const string Card="mvga-2-65-vr";
     const string Original="5ED85D065A68584353C3E42F1DC67928584CBEA22A822E45EAE57FD24B0A8C0C";
     const string Prefix="gtavxr_mvga147/common/data/";
     static readonly string[] Members={"hbaosettings.xml","visualsettings.dat","timecycle/timecycle_mods_1.xml"};
@@ -24,6 +28,7 @@ internal sealed class MvgaLibrary {
         "8CEE86C3092D7A486EC22B72B09F60ED30C5D54E6F727D0153F77611A17AF76B",
         "C4562078B4F796A41648422840A47FDFA76E00442977CC232B217BCAA35971FE"};
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
+#endif
     readonly Env env;
     readonly Library library;
     readonly string index;
@@ -34,6 +39,7 @@ internal sealed class MvgaLibrary {
     public bool Overlay {get{return File.Exists(index);}}
     public readonly string Selected;
     public readonly List<KeyValuePair<string,string>> Profiles;
+#if !VISUALV
     // Allow repacks only when the exact supported OIV is present once. Keep
     // the file open through ImportArchive so it cannot be replaced between checks.
     static bool CompatibleZip(FileStream stream){
@@ -59,6 +65,7 @@ internal sealed class MvgaLibrary {
             }catch(InvalidDataException){return false;}
         }
     }
+#endif
     static string ActiveRoot(){
         var t=MvgaSetup.Engine.GetType("GtavxrSuite.DataLocation",true);
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
@@ -74,19 +81,72 @@ internal sealed class MvgaLibrary {
         library=new Library(env);
         index=SafeFs.Under(root,"mvga-graphics-v1.json");
         var version=library.Version(Version);
-        if(version==null || version.mvga!="switch")throw new IOException("Finish installing GTAVXR 1.0.5 in Suite before adding MVGA.");
+        if(version==null || version.mvga!="switch")throw new IOException("Finish installing GTAVXR 1.0.5 in Suite before adding graphics packs.");
         Selected=env.LoadSettings().selected_profile;
         Profiles=library.Profiles().Where(p=>p.version==Version).Select(p=>new KeyValuePair<string,string>(p.id,p.name)).ToList();
         if(Profiles.Count==0)throw new IOException("Create a GTAVXR 1.0.5 profile in Suite first.");
     }
+#if VISUALV
+    public bool Enabled(string id){
+        var profile=library.Profile(id);
+        return profile!=null && profile.mods!=null && profile.mods.Contains(Card);
+    }
+    public string Description(string id){
+        return "VisualV in this profile: "+(!Installed?"not imported":Enabled(id)?"enabled":"off");
+    }
+    void InstallVisual(Profile profile,string archive){
+        var mod=library.Mod(Card);
+        if(mod==null){
+            if(!File.Exists(archive))throw new IOException(MvgaSetup.SelectFile);
+            SafeFs.NoLinks(archive);
+            // Use only the fork's graphics importer. Never fall through to other mod types.
+            var type=MvgaSetup.Engine.GetType("GtavxrSuite.Psvr2Release",true);
+            var import=type.GetMethod("ImportNativeGraphics",BindingFlags.NonPublic|BindingFlags.Static);
+            using(var stream=File.OpenRead(archive)){
+                if(archive.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)){
+                    if(stream.Length<22 || stream.Length>256L*1024*1024)throw new IOException(MvgaSetup.SelectFile);
+                    using(var zip=new ZipArchive(stream,ZipArchiveMode.Read,true)){
+                        var manifest=zip.GetEntry("gtavxr-native-graphics.json");
+                        if(manifest==null || manifest.Length>1024*1024 || zip.Entries.Count!=32 ||
+                           zip.Entries.Count(e=>e.FullName==manifest.FullName)!=1)throw new IOException(MvgaSetup.SelectFile);
+                        using(var reader=new StreamReader(manifest.Open())){
+                            var pack=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string,object>>(reader.ReadToEnd());
+                            if(pack==null || !pack.ContainsKey("schema") || !pack.ContainsKey("id") ||
+                               (pack["schema"] as string)!="gtavxr-native-graphics-v2" || (pack["id"] as string)!=Card)
+                                throw new IOException("Choose the Original textures ZIP. Older hybrid packs can be imported separately through Suite.");
+                        }
+                    }
+                }else if(!archive.EndsWith(".oiv",StringComparison.OrdinalIgnoreCase))throw new IOException(MvgaSetup.SelectFile);
+                mod=(ModManifest)import.Invoke(null,new object[]{env,archive});
+            }
+        }
+        if(mod==null || mod.id!=Card || mod.kind!="visualv-native" || !mod.loadable || !mod.WorksWith(library.Version(Version)))
+            throw new IOException("Expected VisualV 1.0.630. "+MvgaSetup.SelectFile);
+        // Verify the same 31 entries and supported runtime that Suite will check at launch.
+        var verify=MvgaSetup.Engine.GetType("GtavxrSuite.Psvr2Release",true).GetMethod("SessionSwaps",BindingFlags.NonPublic|BindingFlags.Static);
+        verify.Invoke(null,new object[]{library.Version(Version),new List<ModManifest>{mod},new Blobs(env),env});
+        Idle(env);
+        if(profile.mods==null)profile.mods=new List<string>();
+        profile.mods.RemoveAll(id=>id=="mvga-2-65-vr"||id=="visualv-1-630-vr");
+        if(!profile.mods.Contains(Card))profile.mods.Add(Card);
+        library.SaveProfile(profile);
+    }
+#else
     public string Description(string id){
         var p=library.Profile(id);
         return "MVGA in this profile: "+(!Installed?"not imported":p!=null&&p.mods!=null&&p.mods.Contains(Card)?"enabled":"off")+
             "     |     VR lighting: "+(Overlay?"configured":"off");
     }
+#endif
     static void Idle(Env env){
-        if(Process.GetProcessesByName("GTAVXR").Length!=0 || new PlaySession(env).GameRunning())
-            throw new IOException("Close GTA and GTAVXR Suite, then try again.");
+        foreach(var app in Process.GetProcessesByName("GTAVXR")){
+            using(app){
+                if(!app.HasExited && app.Threads.Count>0)
+                    throw new IOException("Close GTAVXR Suite (PID "+app.Id+") and try again.");
+            }
+        }
+        if(new PlaySession(env).GameRunning())
+            throw new IOException("Close GTA and try again. Checked "+String.Join(", ",env.GameProcessNames)+".");
         if(new GameLayer(env).Pending || new PlaySession(env).Unfinished().Count!=0)
             throw new IOException("Open GTAVXR Suite and finish session recovery first.");
     }
@@ -96,18 +156,30 @@ internal sealed class MvgaLibrary {
             if(automatic&&!String.Equals(ActiveRoot(),Root,StringComparison.OrdinalIgnoreCase))
                 throw new IOException("The Suite library changed. Reopen this installer.");
             Idle(env);
+#if !VISUALV
             if(mode=="restore"){
                 if(Overlay)SafeFs.DeleteName(index);
                 return "Original lighting restored. Your MVGA card and profile selections are unchanged.";
             }
+#endif
             if(!Profiles.Any(p=>p.Key==id))throw new IOException("Choose a 1.0.5 profile.");
             var profile=library.Profile(id);
             if(profile==null||profile.version!=Version||profile.id!=id)throw new IOException("The selected profile changed. Reopen setup.");
+#if VISUALV
+            if(mode=="restore"){
+                if(profile.mods!=null && profile.mods.Remove(Card))library.SaveProfile(profile);
+                return "VisualV disabled for "+profile.name+". Other mods remain as selected.";
+            }
+#endif
             if(!Directory.Exists(Game)||!File.Exists(Path.Combine(Game,"update","update.rpf")))
                 throw new IOException("Select your GTA V Legacy installation in Suite first. Could not find update.rpf in "+Game);
             using(GameScope.Acquire(Game)){
                 if(!String.Equals(env.LoadSettings().game_dir,Game,StringComparison.OrdinalIgnoreCase))
                     throw new IOException("The game folder changed. Reopen setup.");
+#if VISUALV
+                InstallVisual(profile,archive);
+                return "VisualV Original textures enabled for "+profile.name+". Open GTAVXR and play this profile.";
+#else
                 var mod=library.Mod(Card);
                 if(mod==null){
                     if(library.Mods().Any(m=>m.family=="mvga")||File.Exists(SafeFs.Under(Root,"mods/"+Card+".json")))
@@ -135,9 +207,10 @@ internal sealed class MvgaLibrary {
                     var saved=Json.Read<FileRef[]>(index);
                     if(saved.Length!=3||saved.Where((f,i)=>f.path!=overlay[i].path||f.bytes!=overlay[i].bytes||f.sha256!=overlay[i].sha256).Any())
                         throw new IOException("Could not verify lighting settings.");
-                    if(enable){
+                    bool removed=profile.mods!=null && profile.mods.RemoveAll(id2=>id2=="visualv-1-630-original"||id2=="visualv-1-630-vr")>0;
+                    if(enable || removed){
                         if(profile.mods==null)profile.mods=new List<string>();
-                        profile.mods.Add(Card);
+                        if(enable)profile.mods.Add(Card);
                         library.SaveProfile(profile);
                     }
                 }catch{
@@ -150,9 +223,11 @@ internal sealed class MvgaLibrary {
                     throw;
                 }
                 return "MVGA enabled for "+profile.name+". VR lighting verified.\n\nOpen GTAVXR and play that profile. To turn off the entire mod, clear Make Visuals Great Again in its Mods tab.";
+#endif
             }
         }
     }
+#if !VISUALV
     FileRef[] Prepare(Blobs blobs,ModManifest mod){
         var rpf=RpfArchive.Open(Path.Combine(Game,"update","update.rpf"),GtaKeys.Load(Game));
         var output=new FileRef[Members.Length];
@@ -205,4 +280,5 @@ internal sealed class MvgaLibrary {
         }
         return text;
     }
+#endif
 }

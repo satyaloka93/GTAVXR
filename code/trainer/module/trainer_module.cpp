@@ -7,6 +7,7 @@
 #include "settings_pages.h"
 #ifdef GTAVXR_PSVR2_TRAINER
 #include "psvr2_settings.h"
+#include "psvr2_throw.h"
 #include <atomic>
 static std::atomic<uint64_t> trainerEntryTime{0};
 extern "C" __declspec(dllexport) uint64_t GtavxrTrainerEntryTime1(){return trainerEntryTime.load();}
@@ -78,7 +79,7 @@ enum Page { Main=0,PlayerPage=1,CashCharacters=2,CashMichael=3,CashFranklin=4,Ca
  WeaponIndivsPage=71,WeaponCategoryPage=72,WeaponItemPage=73,WeaponModsPage=74,WeaponParachutePage=75,WeaponSmokePage=76,
  WeaponFavouritesPage=77,WeaponLoadoutsPage=78,WeaponLoadoutPage=79,WeaponLaserPage=80,WeaponLaserColourPage=81,TeleportBlipsPage=82
 #ifdef GTAVXR_PSVR2_TRAINER
- ,BikeSettingsPage=83,GraphicsSettingsPage=84
+ ,BikeSettingsPage=83,GraphicsSettingsPage=84,ThrowSettingsPage=85
 #endif
  };
 static unsigned modelGroup=0;
@@ -345,12 +346,18 @@ static bool bikeSettingsPage(void*,Transport&m){
  if(!settings.draw(m))showActionMessage("Could not save the bike setting.");
  return true;
 }
+static Psvr2Throw psvr2Throw;
+static bool throwSettingsPage(void*,Transport&m){
+ if(!psvr2Throw.page(m))showActionMessage("Could not save the throw setting.");
+ return true;
+}
 #endif
 static bool settingsPage(void*,Transport&m){
  const SettingsPageResult result=sharedAppearancePage(m,appearance);dirty=dirty||result.changed;
 #ifdef GTAVXR_PSVR2_TRAINER
  m.add("Graphics",ActionRow,"",GraphicsSettingsPage,0,Psvr2Setting);
  m.add("Bike & Vehicle Settings",ActionRow,"",BikeSettingsPage,0,Psvr2Setting);
+ m.add("Grenade Throw Mode",ActionRow,"",ThrowSettingsPage,0,Psvr2Setting);
  static int bodyRelative=gx_bike_settings::read(gx_bike_settings::bodyHeading);
  if(m.add("Body-relative on foot",ChoiceRow,bodyRelative ? "On" : "Off",-1,0,Psvr2Setting) &&
     (m.event()==Accept || m.event()==Left || m.event()==Right)){
@@ -381,6 +388,7 @@ static bool registerPages(){
 #ifdef GTAVXR_PSVR2_TRAINER
   {GraphicsSettingsPage,"SETTINGS_PSVR2_GRAPHICS",graphicsSettingsPage},
   {BikeSettingsPage,"SETTINGS_PSVR2_BIKE",bikeSettingsPage},
+  {ThrowSettingsPage,"SETTINGS_PSVR2_THROW",throwSettingsPage},
 #endif
   {Main,"MAINMENU",mainPage},{PlayerPage,"PLAYEROPS",playerPage},{CashCharacters,"SPSTATMANAGER",cashCharacters},
   {CashMichael,"SPSTATMANAGER_MICHAEL",cashPage},{CashFranklin,"SPSTATMANAGER_FRANKLIN",cashPage},{CashTrevor,"SPSTATMANAGER_TREVOR",cashPage},
@@ -438,6 +446,9 @@ static void routine(void*){
    if(!vehicleOptions.tick()){vehicleOptions.suspend();showActionMessage("Vehicle effect paused: native operation unavailable.");}
    vehicleCustoms.tick();vehicleSpawner.tick();
    if(!weaponOptions.tick()){weaponOptions.suspend();showActionMessage("Weapon effect paused: native operation unavailable.");}
+#ifdef GTAVXR_PSVR2_TRAINER
+   psvr2Throw.tick(currentInput.visible!=0);
+#endif
    if(!teleportPages.tick())showActionMessage("Teleport incomplete; native state was preserved where possible.");
    if(currentInput.visible){
     if(currentInput.event==ModuleOpenSettings||currentInput.event==ModuleOpenTrainer){

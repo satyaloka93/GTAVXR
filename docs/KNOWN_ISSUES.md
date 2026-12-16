@@ -12,6 +12,8 @@ Check your download's SHA-256 against the value in the release notes for the ver
 
 ## Story Mode, camera, and cutscenes
 
+The [Story Mode mission tracker](STORY_MODE.md) lists reported controller issues, pending retests and other missions that may be affected.
+
 | Issue | What to do |
 | --- | --- |
 | **The camera is out of place after a mission.** You may appear below the map, see only the ocean, or face an unexpected direction. | Face forward in your usual playing posture and select **VR Menu → Recenter**. Do the same if your position or body pose is out of alignment. [How to recenter](TROUBLESHOOTING.md#recenter-the-view) |

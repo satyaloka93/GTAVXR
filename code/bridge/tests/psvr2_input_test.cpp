@@ -76,6 +76,15 @@ int main() {
         CHECK(route(1,0,false,false)==0);
         CHECK(route(0,0,false,false)==0);
         CHECK(route(-1,0,true,false)==0);
+        CHECK(route(0,-1,true,false)==0x10000);
+        CHECK(route(0,-1,true,true)==0x10000);
+        CHECK(route(1,0,true,true)==0x1ff80);
+        CHECK(route(1,0,true,false)==0 && !wheel.selecting && !wheel.moved);
+        CHECK(route(0,-1,true,false)==0x10000 && !wheel.selecting);
+        CHECK(route(0,-1,true,true)==0x10000 && !wheel.moved);
+        GxInput canceled=in(GX_LCLICK|GX_RCLICK,0,0,.6f,.5f);
+        CHECK(!wheel.route(canceled,false,true) && !wheel.selecting);
+        CHECK(canceled.stick[1][0]==.6f && canceled.stick[1][1]==.5f);
     }
     {
         gx_psvr2::StealthFlick flick;

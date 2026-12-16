@@ -42,12 +42,14 @@ struct HandLayout {
     }
 };
 // This cone only enables stance estimation. GTA still receives the raw stick.
-inline bool forwardIntent(float x,float y){return y>.20f && std::abs(x)<.40f*y;}
+inline bool forwardIntent(float x,float y){return y>.20f && std::abs(x)<.52f*y;}
 class Heading {
     static constexpr double degree=Pi/180;
     double body=0, anchorYaw=0, anchorLook=0, pairedTime=0, neckTime=0;
     HandLayout anchor;
-    double alignedTime=0, alignedLook=0, alignedHands=0;
+    double alignedTime=0, alignedLook=0, alignedHands=0, alignmentGap=0;
+    double walkHandError=0;
+    bool walkingCue=false;
     uint64_t last=0;
     bool anchored=false, catchingUp=false, aligning=false;
     const char* source="inactive";
@@ -64,8 +66,10 @@ public:
     const char* inputSource() const { return source; }
     double headDegrees() const { return lastLook/degree; }
     double torsoDegrees() const { return body/degree; }
+    bool hasWalkCue()const{return walkingCue;}
+    double handOffsetDegrees()const{return walkHandError/degree;}
     unsigned handMask() const { return tracked; }
-    void reset(){source="inactive";tracked=0;aligning=false;alignedTime=0;last=0;anchored=false;catchingUp=false;pairedTime=0;neckTime=0;}
+    void reset(){source="inactive";tracked=0;alignmentGap=0;aligning=false;alignedTime=0;last=0;anchored=false;catchingUp=false;pairedTime=0;neckTime=0;}
     // GTA continues to apply virtual stick rotation in world space.
     double update(const GxPose& head,const GxPose* hands,unsigned mask,uint64_t now,bool moving=false,bool walkingForward=false){
         const double look=yaw(head);
@@ -74,7 +78,7 @@ public:
         last=now;
         lastLook=look;
         tracked=mask&3;
-        source="hold";
+        source="hold";walkingCue=false;walkHandError=0;
         double target=body;
         bool matched=false, standingPivot=false;
         if((mask&3)==3){
@@ -151,14 +155,22 @@ public:
             const double mz=(hands[0].z+hands[1].z)*.5-head.z;
             const double lateral=mx*std::cos(look)-mz*std::sin(look);
             const double ahead=-mx*std::sin(look)-mz*std::cos(look);
-            // With hands close together the cross-hand line is unstable. Use
-            // their outward direction only when both are in front of the head.
-            const bool wide=layout.span>.20;
-            const bool usable=wide || (ahead>.22 && std::min(layout.radius[0],layout.radius[1])>.16);
-            const double handHeading=wide ? layout.spanYaw : std::atan2(-mx,-mz);
+            // A staggered pair has a long cross-hand line, but it need not
+            // point across the shoulders. Test both positions in head space.
+            const double spanError=wrap(layout.spanYaw-look);
+            const double depthGap=std::abs(layout.span*std::sin(spanError));
+            const bool wide=layout.span>.20 && std::abs(spanError)<14*degree;
+            const bool staggered=layout.span<=.20 || depthGap>.13;
+            const bool inFront=ahead>.22 && ahead-.5*depthGap>.105 &&
+                std::min(layout.radius[0],layout.radius[1])>.13;
+            const bool useCenter=!wide && staggered && inFront;
+            const double handHeading=useCenter ? std::atan2(-mx,-mz) : layout.spanYaw;
             const double handFromLook=wrap(handHeading-look);
-            const bool straight=walkingForward && usable && std::abs(lateral)<.095 &&
-                std::abs(handFromLook)<12*degree;
+            walkHandError=handFromLook;
+            walkingCue=(wide || useCenter) && std::abs(lateral)<.105 &&
+                std::abs(handFromLook)<14*degree;
+            const bool straight=walkingForward && walkingCue;
+            alignmentGap=0;
             if(!straight){alignedTime=0;aligning=false;}
             else{
                 if(alignedTime==0 || std::abs(wrap(look-alignedLook))>6*degree ||
@@ -173,11 +185,11 @@ public:
                 const double agreed=eyeError*handError>0 ?
                     std::copysign(std::min(std::abs(eyeError),std::abs(handError)),eyeError) : 0.;
                 if(std::abs(agreed)<.5*degree)aligning=false;
-                if(alignedTime>=.65 && std::abs(agreed)>(aligning?.5:6.)*degree &&
+                if(alignedTime>=.48 && std::abs(agreed)>(aligning?.5:4.)*degree &&
                    wrap(target-body)*agreed<=0){
-                    const double correction=std::clamp(agreed,-dt*24*degree,dt*24*degree);
+                    const double correction=std::clamp(agreed,-dt*36*degree,dt*36*degree);
                     target=wrap(body+correction);
-                    aligning=true;source="walking_alignment";
+                    aligning=true;source=useCenter ? "walking_center" : "walking_alignment";
                     // Update the relative anchor as well so it cannot reinstate
                     // its old offset on the first frame after convergence.
                     anchorHands(layout,look);
@@ -185,7 +197,13 @@ public:
                     pairedTime=0;
                 }
             }
-        } else {pairedTime=0;alignedTime=0;aligning=false;}
+        } else {
+            // A missed controller sample must not continually restart the
+            // stable-stance timer. Never steer on missing observations.
+            pairedTime=0;
+            alignmentGap+=dt;
+            if(!walkingForward || alignmentGap>.08){alignedTime=0;aligning=false;}
+        }
 
         const double neck=wrap(look-body);
         // A deliberate step keeps the last torso heading through head turns and
