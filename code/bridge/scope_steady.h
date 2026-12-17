@@ -55,6 +55,12 @@ struct SupportLine {
     }
 };
 
+inline double highZoomAmount(double zoom,double setting){
+    // The native panel reports .60 at entry. In recorded long zoom holds
+    // the estimate plateaued at .78-.81 even with the user zoomed in.
+    const double t=std::clamp((zoom-.42)/.36,0.,1.);
+    return setting*t*t*(3.-2.*t);
+}
 struct Hand {
     GxPose raw{},steady{},precision{};
     Quaternion filtered{},entry{};
@@ -69,7 +75,7 @@ struct Hand {
                                                    (turn-.016)/.104),0.,1.);
         return fraction*fraction*(3-2*fraction);
     }
-    void sample(const GxPose& input,int64_t t,double zoom,bool native=false,double pairMotion=-1.){
+    void sample(const GxPose& input,int64_t t,double zoom,bool native=false,double pairMotion=-1.,double extraStabilization=0.){
         if(time==t && t>0)return;
         double dt=double(t-time)*1e-9;
         if(!time || dt<=0 || dt>(native?.30:.10)){
@@ -83,13 +89,18 @@ struct Hand {
         // Two identical poles give a gradual start and stop. Use display
         // time for both stages so that 72, 90 and 120 Hz feel consistent.
         double positionMotion=0.,turnMotion=0.,precisionWeight,decay;
+        // Ramp in only near peak magnification. Both hands use the same time scale.
+        const double extra=highZoomAmount(zoom,extraStabilization);
+        const double timeScale=1.+1.7*extra;
         if(native){
             const double tight=std::clamp((zoom-.60)/.40,0.,1.);
             const double movement=pairMotion>=0 ? pairMotion : nativeMotion(input);
             // Delay only the transition to fast following. Stationary noise,
             // the release tail and a large intentional sweep keep their timing.
-            const double travel=movement*(.66+.34*movement);
-            const double tau=(.060+.045*tight)*(1-travel)+.010*travel;
+            const double baseline=movement*(.66+.34*movement);
+            const double sweep=std::clamp((movement-.84)/.16,0.,1.);
+            const double travel=baseline+extra*(sweep-baseline);
+            const double tau=(.060+.045*tight)*timeScale*(1-travel)+.010*travel;
             precisionWeight=decay=std::exp(-dt/tau)*(1-travel*travel);
         }else{
             const double change=angle(unit(gx_wrist::multiply(current,inverse(filtered))));
@@ -100,8 +111,8 @@ struct Hand {
             };
             positionMotion=motion((std::sqrt(dx*dx+dy*dy+dz*dz)-(.003+.004*zoom))/(.037+.009*zoom));
             turnMotion=motion((change-(.006+.009*zoom))/(.064+.036*zoom));
-            precisionWeight=zoom>0 ? std::exp(-dt*8./(zoom*zoom)) : 0.;
-            decay=std::exp(-dt*(32.-27.*zoom));
+            precisionWeight=zoom>0 ? std::exp(-dt*8./(zoom*zoom*timeScale)) : 0.;
+            decay=std::exp(-dt*(32.-27.*zoom)/timeScale);
         }
         const double positionGain=1-precisionWeight*(1-positionMotion);
         precision.x+=positionGain*(raw.x-precision.x);

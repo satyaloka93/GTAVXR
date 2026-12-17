@@ -2,7 +2,7 @@
 
 ## Already have the modified ZIP?
 
-Select **Mods → Add mod → VisualV-1.0.630-GTAVXR-Original.zip** in PSVR2.10 and keep the ZIP intact. Enable **VisualV 1.0.630 (Original textures)** in the desired profile and disable all other VisualV and MVGA cards. The older **GTAVXR-native.zip** is a separate hybrid. The fork release ZIP installs the launcher and does not belong in Mods.
+Select **Mods → Add mod → VisualV-1.0.630-GTAVXR-Original.zip** in PSVR2.11 and keep the ZIP intact. Enable **VisualV 1.0.630 (Original textures)** in the desired profile and disable all other VisualV and MVGA cards. The older **GTAVXR-native.zip** is a separate hybrid. The fork release ZIP installs the launcher and does not belong in Mods.
 
 ## Guided installation
 

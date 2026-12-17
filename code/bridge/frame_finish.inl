@@ -104,7 +104,8 @@
             opticFov=scopeOptics[(steadyMask&1u)?0:1].halfAngle*(360./3.141592653589793);
             if(scopeSupport>=0)steadyMask|=1u<<scopeSupport;
         }
-        gx_scope_scene::scene.present(world && steadyEligible,scopePanel.active && steadyEligible,GetTickCount64(),scopeZoom);
+        gx_scope_scene::scene.present(world && steadyEligible,scopePanel.active && steadyEligible,GetTickCount64(),scopeZoom,
+                                      gx_scope_steady::highZoomAmount(scopeZoom,extraScopeStabilization));
         if((scopePanel.active!=nativeScope) && scopeSceneReports<160 && steadyEligible){
             ++scopeSceneReports;
             if(!scopePanel.active && steamVrInput){

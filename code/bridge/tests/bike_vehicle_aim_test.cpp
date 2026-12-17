@@ -156,6 +156,90 @@ struct HapticTestRuntime {
                 hand.sample({.10,0,0,0,std::sin(.15),0,std::cos(.15)},(2*hz+1)*period,zoom,true);
                 ::check(std::abs(hand.steady.qy-std::sin(.15))<1e-6,"native sweep delayed");
             }
+            // Compare the final displayed direction with the same game-world input,
+            // independent of any smoothing already applied to the controllers.
+            for(bool aligned:{false,true}){
+                double baseline=0.;
+                for(int percent:{0,100}){
+                    scene.reset();
+                    scene.sample(54,0,1,0,4000);scene.present(true,false,4000,1.);
+                    scene.direction(54,9,raw,4010);
+                    scene.present(false,true,4011,1.,percent*.01);
+                    double pair[2][16]{};
+                    if(aligned){
+                        scene.align(pair,3,4020);scene.direction(54,9,raw,4020);
+                        scene.align(pair,3,4021);
+                    }
+                    double peak=0.;
+                    for(int i=1;i<=hz*2;++i){
+                        const double yaw=.002*std::sin(i*8.*6.283185307/hz);
+                        auto view=scene.direction(54,9,{std::sin(yaw),std::cos(yaw),0},4021+uint64_t(i*dt));
+                        if(i>hz)peak=std::max(peak,std::abs(view.x));
+                    }
+                    if(!percent)baseline=peak;
+                    else ::check(peak<baseline*.66,"slider did not steady displayed scope direction");
+                    const auto sweep=scene.direction(54,9,{.5,std::sqrt(.75),0},6040);
+                    ::check(std::abs(sweep.x-.5)<1e-7,"slider delayed a large displayed pan");
+                    if(hz==90)std::printf("Scope display aligned=%u extra=%d peak_deg=%.6f\n",
+                                           unsigned(aligned),percent,peak*57.2957795);
+                }
+            }
+            for(bool native:{false,true}){
+                for(double zoom:{.40,.783043,.796119,.812718,1.}){
+                    double previousPeak=1.;
+                    for(int percent:{0,50,100}){
+                        gx_scope_steady::Hand hand;
+                        double peak=0.;
+                        for(int n=0;n<=3*hz;++n){
+                            const double yaw=.0035*std::sin(n*8.*6.283185307/hz);
+                            hand.sample({0,0,0,0,std::sin(yaw/2),0,std::cos(yaw/2)},
+                                        (n+1)*period,zoom,native,-1.,percent*.01);
+                            if(n>=2*hz)peak=std::max(peak,std::abs(2*hand.steady.qy));
+                        }
+                        if(percent){
+                            if(zoom>.40)::check(peak<previousPeak*.8,"slider failed to reduce maximum zoom tremor");
+                            else ::check(peak==previousPeak,"slider affected lower zoom");
+                        }
+                        if(native && hz==90 && zoom==1.)
+                            std::printf("Full zoom: %d%% extra, tremor peak %.6f degrees\n",percent,peak*57.2957795);
+                        previousPeak=peak;
+                        if(native){
+                            hand.sample({0,0,0,0,std::sin(.15),0,std::cos(.15)},(3*hz+2)*period,zoom,true,-1.,percent*.01);
+                            ::check(std::abs(hand.steady.qy-std::sin(.15))<1e-6,"slider delayed a deliberate sweep");
+                        }
+                    }
+                }
+            }
+            // A two-degree correction at the zoom seen in the user's A/B run.
+            // Measure time to half travel as well as high-frequency tremor.
+            {
+                int baselineMs=0;
+                for(int percent:{0,100}){
+                    gx_scope_steady::Hand hand;
+                    int halfMs=0;
+                    constexpr double zoom=.796119;
+                    scene.reset();
+                    scene.sample(54,0,1,0,5000);scene.present(true,false,5000,zoom);
+                    scene.direction(54,9,{0,1,0},5010);
+                    scene.present(false,true,5011,zoom,gx_scope_steady::highZoomAmount(zoom,percent*.01));
+                    double pair[2][16]{};
+                    scene.align(pair,3,5020);scene.direction(54,9,{0,1,0},5020);scene.align(pair,3,5021);
+                    for(int n=0;n<=hz*3;++n){
+                        double yaw=n ? .034906585 : 0.;
+                        hand.sample({.4*std::sin(yaw),0,0,0,std::sin(yaw/2),0,std::cos(yaw/2)},
+                                    (n+1)*period,zoom,true,-1.,percent*.01);
+                        double solved=2*std::atan2(hand.steady.qy,hand.steady.qw);
+                        const auto view=scene.direction(54,9,{std::sin(solved),std::cos(solved),0},
+                                                        5021+uint64_t(n*dt));
+                        if(!halfMs && std::atan2(view.x,view.y)>=yaw*.5 && n)
+                            halfMs=int(dt*n+.5);
+                    }
+                    ::check(halfMs>0,"scope failed to settle");
+                    if(!percent)baselineMs=halfMs;
+                    else ::check(halfMs>=baselineMs+100,"scope slider failed on a deliberate two-degree correction");
+                    if(hz==90)std::printf("Recorded zoom, 2-degree correction, slider %d, half travel %d ms\n",percent,halfMs);
+                }
+            }
             double jitter[2]{},supportJitter[2]{};
             for(unsigned tight:{0u,1u}){
                 gx_scope_steady::Hand hand;
@@ -909,15 +993,17 @@ int main(int argc,char** argv) {
     xr.frame=xr.hudHandFrame=10; xr.hudHandMask=3; xr.markerVehicle=17;
     xr.barTargets[0]=gx_bike::point(-.28,.80,-.35);
     xr.barTargets[1]=gx_bike::point(.28,.80,-.35);
-    float bikeTrigger=0;
+    float bikeTrigger=0, physicalLeftZ=0, stickSteer=0, observedSteer=0;
     auto read=[&](double distance,float l,float r,float trigger,float throttle) {
         const auto now=GetTickCount64();crouchReportMs=xr.markerTick=xr.last_pose_tick=now;
         xr.hudGrip[0]=xr.bikeVisualGrip[0]=xr.barTargets[0];
         xr.hudGrip[1]=xr.barTargets[1];xr.hudGrip[1].x+=distance;
         xr.bikeVisualGrip[1]=xr.hudGrip[1];
-        GxInput in{};in.active_hands=3;in.head_valid=1;in.head=gx_bike::point(0,1.4,0);
+        xr.hudGrip[0].z+=physicalLeftZ;
+        GxInput in{};in.stick[0][0]=stickSteer;in.active_hands=3;in.head_valid=1;in.head=gx_bike::point(0,1.4,0);
         in.grip[0]=l;in.grip[1]=r;in.trigger[1]=trigger;in.stick[0][1]=throttle;
         xr.vehicle_grip(in);
+        observedSteer=in.stick[0][0];
         bikeTrigger=in.trigger[1];
         check(in.stick[0][1]==throttle,"left stick throttle changed");
         return in.grip[1];
@@ -965,6 +1051,15 @@ int main(int argc,char** argv) {
     check(read(.21,0,1,.8f,1)==1 && !bikeTrigger && xr.barHeld==1 && bikeAimVehicle==17,"bike draw chord");
     check(read(.07,0,0,.8f,1)==1 && !bikeTrigger,"bike chord fired before release");
     check(read(.07,0,0,0,0)==1 && bikeAimVehicle==17,"bike aim was not latched");
+    stickSteer=-.6f;
+    for(int i=0;i<100;++i){
+        xr.bikeInputMs=GetTickCount64()-11;
+        if(i==32)physicalLeftZ=-.06f;
+        read(.25,0,0,0,.8f);
+    }
+    check(xr.barHeld==1 && observedSteer>.84f && bikeAimVehicle==17,
+          "left grip must steer while stick Y throttles and right hand aims");
+    physicalLeftZ=stickSteer=0;
     xr.actions.psvr2=!quest;xr.actions.questSystem=quest;
     xr.actions.gripActive=xr.actions.triggerActive=3;
     GxInput heldAim{};heldAim.active_hands=3;
@@ -1095,6 +1190,16 @@ int main(int argc,char** argv) {
     check(carRead(1,.20,3,.85f)==1 && !xr.carControls.held && !delivered,"draw just outside rim consumed R2");
     check(carRead(0,.13,3,.85f)==1 && !delivered,"releasing only grip fired");
     check(carRead(0,.13)==1 && !delivered,"draw did not stay equipped");
+    {
+        auto before=GetTickCount64()-285;
+        carReport.tick=xr.wheelTick=before;
+        GxInput stalled{};stalled.active_hands=3;stalled.trigger[1]=.85f;
+        xr.vehicle_grip(stalled);
+        check(xr.carControls.aiming() && stalled.grip[1]==1 && !stalled.trigger[1] && !xr.carControls.held,
+              "stereo capture lost the driver weapon or delivered stale input");
+        check(carRead(0,.13,3,.85f)==1 && !delivered,"held trigger fired across render stall");
+        carRead(0,.13);
+    }
     check(carRead(0,.13,3,.85f)==1 && delivered==.85f,"deliberate shot blocked");
     check(carRead(0,.13,3,.8f)==1 && delivered==.8f,"sustained shot blocked");
     carRead(0,.10);
@@ -1318,20 +1423,28 @@ int main(int argc,char** argv) {
         auto selecting=earRead(bike,false,1,.9f,.8f);
         check(selecting.grip[1]==1 && selecting.trigger[1]==0 && !xr.carControls.aiming() && !bikeAimVehicle,
               "wheel selection drew or fired");
-        check(earRead(bike,false,0,0,.8f).grip[1]==0 && !xr.shoulderGrip,"native wheel never saw release");
+        check(earRead(bike,false,0,0,-.8f).grip[1]==1 && xr.shoulderGrip,"release-frame sector missed");
+        check(earRead(bike,false,0,0,-.8f).grip[1]==0 && !xr.shoulderGrip,"native wheel never saw release");
         overlay.visible=0;xr.set_overlay(overlay);
         earRead(bike,false,1,0,0);earRead(bike,false,1,.9f,0);earRead(bike,false,0,0,0);
         check(earRead(bike,true,0,0,0).grip[1]==0 && (bike ? bikeAimVehicle.load()==17 : xr.carControls.aiming()),
               "equipped virtual grip hid native release");
         check(earRead(bike,true,1,0,0).grip[1]==1 && xr.shoulderGrip,"armed weapon wheel failed");
+        overlay.visible=1;xr.set_overlay(overlay);
         earRead(bike,false,1,0,.85f);check(earRead(bike,false,0,0,0).grip[1]==0,"armed wheel failed to confirm");
-        check(earRead(bike,false,0,0,0).grip[1]==1,"selection discarded equipped state");
+        for(int i=0;i<4;++i){
+            auto out=earRead(bike,false,0,.8f,0);
+            check(out.grip[1]==0 && out.trigger[1]==0 && xr.driverSelecting,"virtual draw or fire leaked into closing radial");
+        }
+        overlay.visible=0;xr.set_overlay(overlay);
+        check(earRead(bike,false,0,0,0).grip[1]==0,"missing neutral gameplay sample after radial dismissal");
+        check(earRead(bike,false,0,0,0).grip[1]==1 && !xr.driverSelecting,"selection discarded equipped state");
         earRead(bike,false,1,.9f,0);earRead(bike,false,0,0,0);
         check(!bikeAimVehicle && !xr.carControls.aiming(),"regular holster chord failed after right-ear selection");
         xr.carChord=xr.bikeChord=false;
         earRead(bike,true,0,0,0);
-        check(earRead(bike,true,.55f,0,0).grip[1]==.55f && xr.shoulderGrip,"hold mode took the initial ear squeeze");
-        check(earRead(bike,true,.9f,0,0).grip[1]==.9f && !bikeAimVehicle && !xr.carControls.aiming(),
+        check(earRead(bike,true,.55f,0,0).grip[1]==1 && xr.shoulderGrip,"hold mode took the initial ear squeeze");
+        check(earRead(bike,true,.9f,0,0).grip[1]==1 && !bikeAimVehicle && !xr.carControls.aiming(),
               "hold mode aimed during wheel selection");
         earRead(bike,false,.9f,0,.85f);
         check(earRead(bike,false,0,0,0).grip[1]==0 && !xr.shoulderGrip,"hold mode missed wheel confirmation");

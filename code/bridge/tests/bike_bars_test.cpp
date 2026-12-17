@@ -117,11 +117,45 @@ int main()
         for (int i = 0; i < 32; ++i) b.update(true, true, both, both, l, r, x, 0);
         CHECK(x == 0); CHECK(run(b, 30, 1) > .3);
     }
-    {   // one hand, not a bike, disabled: no steering
+    for(int side=0;side<2;++side) {
+        gx_bars::Bars b;
+        const bool held[]={side==0,side==1};
+        bars(0,l,r);
+        for(int i=0;i<36;++i) CHECK(b.update(true,true,held,held,l,r,x,DT));
+        CHECK(x==0 && b.settled());
+        (side?r:l)[2]+=side?.06:-.06;
+        (side?l:r)[0]=std::numeric_limits<double>::quiet_NaN();
+        for(int i=0;i<90;++i) CHECK(b.update(true,true,held,held,l,r,x,DT));
+        CHECK(x>.84);
+        bars(0,l,r);
+        for(int i=0;i<90;++i)b.update(true,true,held,held,l,r,x,DT);
+        CHECK(x==0);
+    }
+    {   // No grip, not a bike, disabled: stick is available
         gx_bars::Bars b; bars(20, l, r);
-        CHECK(!b.update(true, true, one, both, l, r, x));
+        const bool none[]={false,false};
+        CHECK(!b.update(true, true, none, both, l, r, x));
         CHECK(!b.update(false, true, both, both, l, r, x));
         CHECK(!b.update(true, false, both, both, l, r, x));
+    }
+    for (int mask : {1,2,3}) {
+        for (double sign : {-1.,1.}) {
+            const bool held[]={bool(mask&1),bool(mask&2)};
+            auto steer=[&](double travel,int compensation) {
+                gx_bars::Bars b;
+                bars(0,l,r);
+                for(int i=0;i<40;++i)b.update(true,true,held,both,l,r,x,DT,100,1,0,compensation);
+                l[2]-=sign*travel/2; r[2]+=sign*travel/2;
+                for(int i=0;i<120;++i)b.update(true,true,held,both,l,r,x,DT,100,1,0,compensation);
+                return sign*x;
+            };
+            const auto original=steer(.024,0);
+            CHECK(original>.16 && original<.17);
+            CHECK(steer(.024,50)>.24);
+            CHECK(steer(.024,100)>steer(.024,50));
+            CHECK(steer(.005,100)==0 && steer(.006001,100)<.001);
+            CHECK(std::abs(steer(.101,100)-steer(.101,0))<1e-6);
+        }
     }
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;

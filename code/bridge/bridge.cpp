@@ -353,6 +353,10 @@ extern "C" int GX_CALL GtavxrCasSharpness1(int percent) noexcept {
 extern "C" void GX_CALL GtavxrPlanningBoard1(int mask) noexcept {
     gx_board::tracker.report(unsigned(mask),GetTickCount64());
 }
+extern "C" int GX_CALL GtavxrWheelSelectionInput1() noexcept {
+    const auto sample=native_xr::weaponWheelInput.load();
+    return sample && GetTickCount64()-(sample>>4)<=150 ? int(sample&15) : 0;
+}
 extern "C" void GX_CALL GtavxrHudTiming1(int flags) noexcept {
     native_xr::StartupPacing::reportHud(unsigned(flags),GetTickCount64());
 }

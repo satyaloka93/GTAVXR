@@ -1,16 +1,18 @@
 # PlayStation VR2 through SteamVR
 
+Trainer → Settings → **High-Zoom Scope Stabilization** adds damping to small hand movements through the magnified range, including partial zoom. Adjust it live in 10% steps. The default of 0% keeps the original response. Higher values steady the sight and make fine corrections take longer to settle.
+
 GTAVXR runs on PSVR2 with the PC adapter through **SteamVR's OpenXR runtime**. In the Suite, choose **SteamVR** as the OpenXR runtime (or leave it on **Automatic** with SteamVR set as the active Windows runtime).
 
 ## Switch between upstream 1.0.5 and the PSVR2 port
 
-1. Close GTA and Suite. [Download PSVR2.10](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.10) and run **GTAVXR-PSVR2.10-Setup.exe**. Choose **1** to install or upgrade or **4** to choose an existing launcher. The full ZIP also includes the BAT switcher and optional graphics installers.
-2. Open the verified launcher and use your existing profile. [Setup, VisualV, MVGA and troubleshooting](releases/PSVR2.10.md)
+1. Close GTA and Suite. [Download PSVR2.11](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.11) and run **GTAVXR-PSVR2.11-Setup.exe**. Choose **1** to install or upgrade or **4** to choose an existing launcher. The full ZIP also includes the BAT switcher and optional graphics installers.
+2. Open the verified launcher and use your existing profile. [Setup, VisualV, MVGA and troubleshooting](releases/PSVR2.11.md)
 3. To switch back, disable fork-specific profile mods, close GTA and Suite, then choose **2** in setup. Keep the verified upstream backup beside the launcher.
 
 The switcher updates one launcher. The port stages its bridge and trainer in a separate runtime folder in the Suite library. It stages the rider for the session and creates zero profile mod entries. Both modes share your ordinary profile, story saves and graphics preferences. If you installed an earlier development bridge or rider manually, restore your original 1.0.5 runtime and disable that rider for a stock comparison.
 
-The PSVR2.10 switcher can upgrade public PSVR2.1 through PSVR2.9 directly. You can also select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
+The PSVR2.11 switcher can upgrade public PSVR2.1 through PSVR2.9 directly. You can also select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
 
 If you see an error for `GTAVXR_SourceBaseline.exe` in the GTA V Legacy folder, close the switcher and open the properties of your usual GTAVXR shortcut. Use its **Target** ending in `GTAVXR.exe`. The standard target is `%LOCALAPPDATA%\Programs\GTAVXR\GTAVXR.exe`. PSVR2.7 may have remembered the mistaken path. Delete `launcher-path.local.txt` beside `Switch-GTAVXR.ps1` to clear that selection, or supply the correct target explicitly.
 
@@ -96,7 +98,7 @@ On a bicycle with **Rider Pose** set to **Auto Fit**, sit still in cockpit view 
 
 Use cockpit view. The bundled rider reads the left and right grip bones on the current bike. Engine feedback is active on each latched hand as described above.
 
-Bring each controller near its side of the handlebar and tap its grip button (L1 or R1). Bring the controller within 15 cm of the corresponding grip marker. GTA’s riding animation takes over that hand when it latches. The free hand follows your controller within reach of its animated shoulder. The companion measures the rider’s arm length from a bent elbow. Tap that button again to free the hand. With both hands attached, hold your normal riding position for a quarter second to establish straight ahead. Bringing the right hand back relative to the left steers right. At the default sensitivity, for maximum steering move each hand about 5 cm in opposite directions. Moving both hands together lets you shift your body while riding straight. With one hand attached you can steer with the stick.
+Bring each controller near its side of the handlebar and tap its grip button (L1 or R1). Bring the controller within 15 cm of the corresponding grip marker. GTA’s riding animation takes over that hand when it latches. The free hand follows your controller within reach of its animated shoulder. The companion measures the rider’s arm length from a bent elbow. Tap that button again to free the hand. With both hands attached, hold your normal riding position for a quarter second to establish straight ahead. Bringing the right hand back relative to the left steers right. At the default sensitivity, for maximum steering move each hand about 5 cm in opposite directions. Moving both hands together lets you shift your body while riding straight. With one grip attached, hold it steady for a quarter second to establish neutral. Moving the left hand forward or the right hand back steers right. The free hand can aim independently. With a weapon drawn, stick forward supplies throttle. With both grips released, horizontal stick input steers.
 
 ## Graphics and performance
 
@@ -129,6 +131,7 @@ Each row represents a completed world stereo pair. `frame_ms` measures time sinc
 
 | Setting | Effect |
 | --- | --- |
+| Bike Steering Deadzone Compensation | Raise from 0% to help GTA register smaller handlebar movements. Start at 50%, then try 100% if needed. Applies live to one- and two-handed steering on all bikes. The 6 mm neutral band in differential travel and maximum steer stay the same. |
 | Bike Steering Sensitivity | Use left/right to choose 50–200%. Higher values require less arm movement. The default is 100%. |
 | Rider Pose | Auto Fit keeps the headset view fixed. On a parked motorcycle it checks the animated face, shoulders and reach. If a riding clip needs correction, it fits the hips along the saddle, bends the torso and neck, and solves the arms to the wrists. Both grips must latch before it saves the fixed-view anchor. GTA Animation disables fitting. |
 | Bike View Height | Move your eyes up or down from the game's cockpit seat in 1 cm steps. Zero uses the native height. |

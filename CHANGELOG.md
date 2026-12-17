@@ -1,5 +1,15 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.11
+
+- **Motorcycles and bicycles.** One attached hand now steers the bars while the other can aim. With a weapon drawn, stick forward controls throttle. Release both bars to steer with the stick. Grip transitions establish a fresh neutral. Bike hand tracking near the bars and rider torso alignment while drawing on motorcycles have also been adjusted.
+- **Small steering movements.** In Trainer’s driving settings, raise **Bike Steering Deadzone Compensation** if small turns feel sluggish. Start at 50%. The default is 0%. It boosts the response outside the neutral band while preserving maximum steering.
+- **Driving reports.** Choose **VR Menu → Trainer → Settings → Driving Diagnostics (30s)**, close Trainer and reproduce the issue. In Suite open **Settings → Suite data → Open folder → sessions**, then the latest session’s **native** folder. Share **driving-*.csv**. It records headset, controller profile and frame timing alongside grip retention, hand height relative to the headset, draw state and deadzone compensation.
+- **Weapon wheel and vehicle draws.** Cycling within the same wheel category on foot now keeps the highlighted selection. Improved the handoff on wheel release and checks for the selected weapon and visible model when switching in cars and on bikes. **Known issue:** drawing in the Autarch can still move the driver’s door and leave the weapon invisible.
+- **Sniper scope.** **VR Menu → Trainer → Settings → High-Zoom Scope Stabilization** applies live in 10% steps. At 0% the original response is preserved. Higher values slow fine corrections across the magnified range. In a 90 Hz replay at a zoom recorded in the headset, a two-degree correction reached halfway in 144 ms at 0% and 389 ms at 100%.
+- **Original railgun.** With reserve ammo available after a shot, grab the load lever, pull it fully back and release to chamber the next round. Its clip holds one round. The session’s **native/railgun-reload.log** records lever, chamber and ammo state for troubleshooting.
+- Updated the standalone EXE, the portable PowerShell switcher and both optional graphics installers for .11. [Install, upgrade or restore upstream](docs/releases/PSVR2.11.md)
+
 ## 1.0.5-psvr2.10
 
 - Added Wide and Wide+ sharpening alongside CAS. Test pictures now capture both eyes after upscaling and sharpening.

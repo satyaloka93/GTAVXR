@@ -187,6 +187,15 @@ class BikeBodyReplay
         Check(!DriverShotTrigger.BarrelAxis(root,root,muzzle,out axis) &&
               !DriverShotTrigger.BarrelAxis(root,root+dir,Vector3.Zero,out axis),"invalid or missing weapon transform");
         var regularHinge=Matrix.Translation(.199424f,-.003891f,.078981f);
+        Check(PhysicalMeleeAudio.RailLeverFeed(17,19,0,19) && !PhysicalMeleeAudio.RailLeverFeed(19,17,0,19) &&
+              !PhysicalMeleeAudio.RailLeverFeed(17,19,1,19) && !PhysicalMeleeAudio.RailLeverFeed(17,19,0,0) &&
+              !PhysicalMeleeAudio.RailLeverFeed(0,19,0,19) && !PhysicalMeleeAudio.RailLeverFeed(17,17,0,19),
+              "railgun recorded empty lever pickup stages a round only once");
+        Check(PhysicalMeleeAudio.RailLoadAccepted(97,129) && !PhysicalMeleeAudio.RailLoadAccepted(97,17) &&
+              PhysicalMeleeAudio.RailLoadAccepted(17,161),"railgun physical insertion and quick reload");
+        Check(!PhysicalMeleeAudio.RailLoadAccepted(97,65) && !PhysicalMeleeAudio.RailLoadAccepted(129,17) &&
+              !PhysicalMeleeAudio.RailLoadAccepted(17,17) && !PhysicalMeleeAudio.RailLoadAccepted(0,161),
+              "railgun drop, timeout, idle and initial equip cannot load a round");
         Check(PhysicalMeleeAudio.ValidFeedHinge(true,regularHinge) && !PhysicalMeleeAudio.ValidFeedHinge(false,regularHinge),"regular MG uses its own tray hinge");
         Check(PhysicalMeleeAudio.MgBoltGuide(17,17,0,50),"loaded box, closed cover, empty chamber");
         Check(!PhysicalMeleeAudio.MgBoltGuide(17,17,.85f,50),"cover still open");
@@ -300,6 +309,64 @@ class BikeBodyReplay
         Console.WriteLine("19 melee weapon cue routes, fist and firearm isolation, and custom melee fallback passed.");
     }
     static void Main(string[] args){
+        Check(CarDrawCheck.ModelMatches(0x5778A9B1u,0x5778A9B1u) &&
+            CarDrawCheck.ModelMatches(0x467B93FEu,0x5778A9B1u) &&
+            !CarDrawCheck.ModelMatches(0xC103D44Au,0x5778A9B1u) && !CarDrawCheck.ModelMatches(0,0),
+            "resident Micro SMG cannot fire for selected pistol; both pistol drawables accepted");
+        var seats=new DriverSeatContinuity();
+        Check(seats.Observe(0,9,21,9,-3)==1 && seats.Observe(100,9,21,0,-1)==1 &&
+              seats.Observe(451,9,21,0,-1)==0,"bounded driver seat attachment continuity");
+        Check(seats.Observe(500,9,21,9,-3)==1 && seats.Observe(510,9,21,0,0)==2 &&
+              seats.Observe(520,9,21,0,-1)==0,"actual passenger transfer clears driver");
+        Check(seats.Observe(600,9,21,9,-3)==1 && seats.Observe(605,10,21,0,-1)==0 &&
+              seats.Observe(610,9,22,0,-1)==0,"driver identity must match");
+        foreach(int car in new int[]{0,21}){
+            var wheel=new WheelChoice();
+            wheel.Observe(10,9,car,11,1,11,11,car!=0);
+            wheel.Observe(20,9,car,11,1,11,22,car!=0);
+            wheel.Observe(30,9,car,11,1,22,33,car!=0);
+            Check(wheel.Release(40,9,car,11)==0 && wheel.Release(145,9,car,11)==33 &&
+                  wheel.Release(150,9,car,11)==0,"latest same-sector weapon after native commit grace");
+            wheel.Observe(200,9,car,11,1,11,11,car!=0);
+            wheel.Observe(210,9,car,11,1,22,22,car!=0);
+            wheel.Observe(220,9,car,11,2,44,44,car!=0);
+            Check(wheel.Release(240,9,car,11)==0 && wheel.Release(345,9,car,11)==(car!=0 ? 44u : 0u) && !wheel.Active,"different final category supersedes cycle");
+            wheel.Observe(300,9,car,11,1,11,11,car!=0);wheel.Observe(310,9,car,11,1,22,22,car!=0);
+            wheel.Release(320,9,car,11);
+            Check(wheel.Release(425,9,car,99)==0,"external selection wins");
+            wheel.Observe(500,9,car,11,1,11,11,car!=0);wheel.Observe(515,9,car,11,1,22,22,car!=0);
+            Check(wheel.Release(520,10,car,11)==0 && !wheel.Active,"actor change cancels wheel correction");
+        }
+        var cross=new WheelChoice();
+        cross.Observe(100,9,21,11,1,11,11,true);cross.Observe(125,9,21,11,2,44,44,true);
+        cross.Release(135,9,21,11);
+        Check(cross.Release(240,9,21,11)==44,"drawn driver commits new category");
+        cross.Observe(300,9,21,11,1,11,11);cross.Observe(325,9,21,11,1,22,22);
+        Check(cross.Release(335,9,21,11)==0 && !cross.Active,"wheel never draws a holstered driver weapon");
+        Console.WriteLine("PASS on-foot and driver same-sector selection, superseded selections and seat handoff");
+        var draw=new CarDrawCheck();
+        int drawStart=int.MaxValue-200;
+        Check(draw.Poll(drawStart)==0 && draw.Poll(unchecked(drawStart+599))==0 &&
+            draw.Poll(unchecked(drawStart+600))==1 && draw.Poll(unchecked(drawStart+2000))==0,"one delayed draw check across tick wrap");
+        Check(!CarDrawCheck.Matches(0x1B06D571u,0x13532244u,true,true) &&
+            !CarDrawCheck.Matches(0x1B06D571u,0x1B06D571u,false,true) &&
+            !CarDrawCheck.Matches(0x1B06D571u,0x1B06D571u,true,false) &&
+            CarDrawCheck.Matches(0x1B06D571u,0x1B06D571u,true,true),"vehicle switch needs current visible selection and clip");
+        draw.Recheck(2300);
+        Check(draw.HoldAim(2300) && draw.HoldAim(2499) && !draw.HoldAim(2500),"native aim recovery is bounded");
+        Check(draw.Poll(2400)==0 && draw.Poll(2900)==2 && draw.Poll(5000)==0,"one readback after native equip");
+        draw.Reset();Check(draw.Poll(6000)==0 && draw.Poll(6600)==1,"fresh draw after holster or seat change");
+        // PCJ drive-by advanced the face from 4.5 to 16 cm ahead of the eye.
+        // Test the correction with a rotated, moving rider frame and GTA's changed root pose.
+        Matrix toBike=Matrix.RotationZ(.42f)*Matrix.Translation(V(.05f,-.24f,.41f));
+        Matrix riding=Matrix.RotationX(.17f)*Matrix.Translation(V(0,-.09f,.75f));
+        Matrix aiming=riding*Matrix.RotationX(-.2f)*Matrix.Translation(V(0,.115f,.04f));
+        Matrix animatedPed=aiming*Matrix.Invert(toBike);
+        Matrix bodyChange=FixedViewRider.ChangeToRidingRoot(animatedPed*toBike,riding);
+        foreach(Vector3 point in new[]{Vector3.Zero,V(.19f,.01f,.12f),V(-.19f,.03f,.13f)}){
+            Vector3 result=(animatedPed*toBike*bodyChange).TransformPoint(point);
+            Check((result-riding.TransformPoint(point)).Length()<.0001f,"drive-by preserves mounted root and collar orientation");
+        }
         for(int flags=0;flags<128;flags++)
             Check(StoryInteractions.ShowroomPlayable((flags&1)!=0,(flags&2)!=0,(flags&4)!=0,(flags&8)!=0,
                 (flags&16)!=0,(flags&32)!=0,(flags&64)!=0)==(flags==3),"only live unobstructed showroom");

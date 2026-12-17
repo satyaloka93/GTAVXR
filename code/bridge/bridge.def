@@ -115,3 +115,4 @@ EXPORTS
     GtavxrPerformanceOverlay1 @114
     GtavxrHudTiming1 @115
     GtavxrPlanningBoard1 @116
+    GtavxrWheelSelectionInput1 @117

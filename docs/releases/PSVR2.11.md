@@ -1,0 +1,65 @@
+# GTAVXR 1.0.5 PSVR2.11
+
+For GTA V Legacy Story Mode on Windows x64, with PSVR2 Sense or Quest Touch through OpenXR.
+
+## What changed since PSVR2.10
+
+- **Motorcycles and bicycles.** One attached hand now steers the bars while the other can aim. With a weapon drawn, stick forward controls throttle. Release both bars to steer with the stick. Grip transitions establish a fresh neutral. Bike hand tracking near the bars and rider torso alignment while drawing on motorcycles have also been adjusted.
+- **Small steering movements.** In Trainer’s driving settings, raise **Bike Steering Deadzone Compensation** if small turns feel sluggish. Start at 50%. The default is 0%. It boosts the response outside the neutral band while preserving maximum steering.
+- **Driving reports.** Choose **VR Menu → Trainer → Settings → Driving Diagnostics (30s)**, close Trainer and reproduce the issue. In Suite open **Settings → Suite data → Open folder → sessions**, then the latest session’s **native** folder. Share **driving-*.csv**. It records headset, controller profile and frame timing alongside grip retention, hand height relative to the headset, draw state and deadzone compensation.
+- **Weapon wheel and vehicle draws.** Cycling within the same wheel category on foot now keeps the highlighted selection. Improved the handoff on wheel release and checks for the selected weapon and visible model when switching in cars and on bikes. **Known issue:** drawing in the Autarch can still move the driver’s door and leave the weapon invisible.
+- **Sniper scope.** **VR Menu → Trainer → Settings → High-Zoom Scope Stabilization** applies live in 10% steps. At 0% the original response is preserved. Higher values slow fine corrections across the magnified range. In a 90 Hz replay at a zoom recorded in the headset, a two-degree correction reached halfway in 144 ms at 0% and 389 ms at 100%.
+- **Original railgun.** With reserve ammo available after a shot, grab the load lever, pull it fully back and release to chamber the next round. Its clip holds one round. The session’s **native/railgun-reload.log** records lever, chamber and ammo state for troubleshooting.
+
+## Install or update
+
+Close GTA and GTAVXR Suite first. If your last session was interrupted, reopen the current Suite, let it recover and close it. **Choose one installer.** All three install the same launcher. Keep your existing profile and shortcut.
+
+| Download | When to use it |
+| --- | --- |
+| [Windows setup](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.11/GTAVXR-PSVR2.11-Setup.exe) | Recommended for most players. Double-click and choose **1** to install or upgrade, **2** for upstream, **3** to check the active build, or **4** to choose a different launcher explicitly. |
+| [Full ZIP](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.11/GTAVXR-1.0.5-PSVR2.11.zip) | Includes the same setup EXE, BAT files, VisualV and MVGA installers, DriveV import, Sense helper and optional Cheeky DLL. Extract all into a folder you can keep. Run the setup EXE or **Install-GTAVXR.bat**. |
+| [Portable PowerShell switcher](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.11/Switch-GTAVXR.ps1) | For script users. Replace the old script beside **Switch-GTAVXR.bat** and run that BAT, or use the commands below. Both standalone downloads carry their own patch and manifest. |
+
+1. **Existing installation** — choose the **GTAVXR.exe** you normally launch. For multiple installations use setup option **4** and check the shortcut’s **Properties → Target**. Avoid GTA5.exe and GTAVXR_SourceBaseline.exe in the game folder. Direct upgrades cover official 1.0.5 and public PSVR2.1 through PSVR2.10.
+2. **First installation** — if no launcher is found, select **2** at the separate location prompt to install under `%LOCALAPPDATA%\Programs\GTAVXR`. Setup can download and verify the official 1.0.5 launcher. Complete Suite setup for GTA V Legacy.
+3. Look for **Verified launcher build: 1.0.5-psvr2.11**. Open the printed launcher path. Select your profile and **Play**. The trainer, bridge and companion load automatically. The full release ZIP belongs outside Suite’s Mods list.
+
+## Optional VisualV 1.0.630
+
+**Already have the modified ZIP?** In the PSVR2.11 launcher choose **Mods → Add mod** and select the **VisualV 1.0.630 Original textures ZIP** directly. Leave it zipped. Confirm that the card says **Original textures** before enabling it. In your profile disable **Make Visuals Great Again**, **VisualV (VR native)** and any older VisualV content import. Enable **VisualV 1.0.630 (Original textures)**. DriveV can stay enabled. This route needs no separate installer, OIV or MVGA pack.
+
+**Starting with the author's download?** Extract the outer VisualV 1.0.630 download. Select the main **installation via modPackage → VisualV.oiv** using **Mods → Add mod**, then enable the same card. Skip optional OIV packages. Suite builds the pack locally.
+
+**Prefer guided setup?** Close GTA and Suite. Run [GTAVXR-VisualV-Setup.exe](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.11/GTAVXR-VisualV-Setup.exe) or the copy under **optional → VisualV**. Confirm the detected library and game folder, pick your profile, then browse to the modified ZIP or original OIV and click **Install and enable**. Setup reuses an existing card. It turns off native MVGA and the older native VisualV card in that profile. Clear any generic VisualV import manually. **Disable VisualV** leaves the card installed.
+
+VisualV and MVGA share a graphics slot. Use one per profile. The older **GTAVXR-native.zip** is the hybrid pack. The **Original** pack includes VisualV’s graphics.ytd and 647 modifiers from timecycle_mods_1.xml. Clouds, skydome, lens flares, water tuning and timecycle_mods_2 through 4 remain outside this integration. The existing MVGA folder name in logs is normal. The release provides the import tools. Original mod and game assets stay local.
+
+## Other optional components
+
+- **MVGA 2.65** — run [GTAVXR-MVGA-Setup.exe](https://github.com/satyaloka93/GTAVXR/releases/download/v1.0.5-psvr2.11/GTAVXR-MVGA-Setup.exe) after closing GTA and Suite. Reuse the existing card or select **Make Visuals Great Again - v2.65.zip**. Choose your profile and **Install and enable**. This deselects native VisualV there. The lighting adjustment affects all MVGA profiles. **Restore lighting** undoes it. The graphics installers support libraries and games on separate drives.
+- **DriveV 7.5** — import **optional/DriveV-7.5-GTAVXR.zip** through **Mods → Add mod** and enable DriveV. The small import downloads the verified archive. For offline use select the original **6b9a30-DriveV 7.5.zip**. Existing users can keep their selection.
+- **Sense haptics** — with SteamVR, PSVR2 Toolkit and Sense controllers connected, run **optional/GTAVXR-Sense-Bridge.exe**. Close it to resume standard OpenXR feedback. Quest uses OpenXR. Cheeky is optional.
+
+## Restore upstream or troubleshoot
+
+Disable fork-only graphics in your profile first. Close GTA and Suite, then use **2** in the same setup EXE or **Switch-GTAVXR.bat**. Keep **GTAVXR.upstream-1.0.5.exe.bak** beside the launcher. Choose **1** to return to PSVR2.11. Existing saves and profile choices are shared. Disable optional handling and graphics mods for a stock comparison.
+
+In Windows PowerShell, run these commands separately from the folder containing the downloaded script. Substitute your actual launcher path.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Switch-GTAVXR.ps1 -Mode Status -Launcher "D:\VR\GTAVXR.exe"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Switch-GTAVXR.ps1 -Mode Install -Launcher "D:\VR\GTAVXR.exe"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Switch-GTAVXR.ps1 -Mode Upstream -Launcher "D:\VR\GTAVXR.exe"
+```
+
+- **No internet or missing backup** — add `-UpstreamSource "D:\Stock\GTAVXR.exe"` pointing at an official 1.0.5 copy. If a backup fails verification, keep it separately and obtain a clean original.
+- **Unrecognized launcher** — confirm the shortcut target. For a custom build, keep a separate copy and select the official 1.0.5 launcher. Unknown binaries are never patched.
+- **Missing patch or old version shown** — use the new standalone EXE or downloaded PS1. The small script in the source tree is a build template. A disabled release ZIP in Mods can be removed.
+- **Source and integrity** — the release assets include the installer sources, build instructions and SHA256SUMS.txt. Compare a download with `Get-FileHash -Algorithm SHA256 .\GTAVXR-PSVR2.11-Setup.exe`.
+
+## Reporting a problem
+
+In Suite, open **Settings → Suite data → Open folder → sessions**. Choose the session matching the issue. Include the headset, runtime, GPU, DLSS settings and what was on screen. Share the matching `session.json`, `vr-settings.ini`, `native/native-runtime.log`, `native/native-stderr.log`, `native/native-stdout.log` and the latest `native/activation-*/xr.log` privately. Keep any crash dump for private follow-up.
+
+One PSVR2.9 crash report showed TrafficMP calling ScriptHookVDotNet while enumerating vehicles. If your log shows the same stack, try disabling **All MP Vehicles in SP** for a comparison. This release does not address that crash.

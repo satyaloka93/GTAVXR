@@ -5,9 +5,11 @@
 namespace gx_bike_settings
 {
 struct Setting { const wchar_t* key; int minimum, maximum, initial, step; const wchar_t* group=nullptr; };
+inline constexpr Setting scopeStabilization{L"HighZoomStabilizationPercent",0,100,0,10,L"Scope"};
 inline constexpr Setting bodyHeading{L"BodyRelativeOnFoot",0,1,0,1,L"Movement"};
 inline constexpr Setting riderEye{L"StandingEyeHeightCm",0,230,0,1};
 inline constexpr Setting sensitivity{L"SensitivityPercent",50,200,100,10};
+inline constexpr Setting deadzoneCompensation{L"SteeringDeadzoneCompensationPercent",0,100,0,10};
 inline constexpr Setting viewHeight{L"ViewHeightCm",-20,20,-6,1};
 inline constexpr Setting viewForward{L"ViewForwardCm",-20,20,8,1};
 inline constexpr Setting riderPose{L"BikeRiderPose1",0,1,1,1};

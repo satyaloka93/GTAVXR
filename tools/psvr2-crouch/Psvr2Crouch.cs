@@ -267,7 +267,11 @@ public class GtavxrPsvr2Crouch : Script
     readonly DriverShotTrigger driverTrigger=new DriverShotTrigger();
     readonly float[] trackingRay=new float[6];
     readonly VehicleShotCadence vehicleCadence=new VehicleShotCadence();
-    bool selectedSmg;
+    bool selectedSmg,driverSidearm,blockHiddenDriverShot;
+    uint drawModel;
+    readonly CarDrawCheck carDraw=new CarDrawCheck();
+    int drawReceipts;
+    readonly OutputArgument drawWeapon=new OutputArgument();
     uint fireWeapon;
     bool firearm, driverFireExport=true;
     int shotInterval, aimVehicle, aimLines, gunHandle, muzzleBone=-1;
@@ -285,7 +289,7 @@ public class GtavxrPsvr2Crouch : Script
     {
         aimPed=aimVehicle=gunHandle=0; muzzleBone=-1;
         awaitingImpact=showingTrace=missingMuzzleLogged=false;
-        driverTrigger.Reset();vehicleCadence.Reset();
+        driverTrigger.Reset();vehicleCadence.Reset();carDraw.Reset();
     }
 
     void AimLog(string line)
@@ -294,6 +298,11 @@ public class GtavxrPsvr2Crouch : Script
         ++aimLines;
         try { File.AppendAllText(Path.Combine(sessionDirectory,"driveby-aim.log"),line+Environment.NewLine); }
         catch(IOException) {} catch(UnauthorizedAccessException) {}
+    }
+
+    static bool IsDriverSidearm(uint weapon,WeaponGroup group){
+        return group==WeaponGroup.Pistol || weapon==0x3656C8C1u || weapon==0x13532244u ||
+                weapon==0xDB1AA450u || weapon==0xBD248B55u || weapon==0x14E5AFD5u;
     }
 
     bool SelectedFirearm(Ped ped,out uint weapon)
@@ -305,6 +314,10 @@ public class GtavxrPsvr2Crouch : Script
             var group=(WeaponGroup)Function.Call<uint>(Hash.GET_WEAPONTYPE_GROUP,weapon);
             driverTrigger.Reset();vehicleCadence.Reset();
             selectedSmg=group==WeaponGroup.SMG;
+            // DRIVEBY_DEFAULT_ONE_HANDED in the retail vehicle layouts.
+            driverSidearm=IsDriverSidearm(weapon,group);
+            carDraw.Reset();
+            drawModel=driverSidearm ? Function.Call<uint>(Hash.GET_WEAPONTYPE_MODEL,weapon) : 0;
             firearm=DrivingFireGuard.IsFirearm(group);
             senseShot=group==WeaponGroup.Shotgun ? 4 :
                 group==WeaponGroup.SMG || group==WeaponGroup.AssaultRifle || group==WeaponGroup.MG || weapon==0x22D8FE39u ? 2 :
@@ -534,7 +547,7 @@ public class GtavxrPsvr2Crouch : Script
         Ped ped=Game.Player.Character;
         if(ped==null || !ped.Exists() || !ped.IsAlive)return;
         int vehicle=Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN,ped,false);
-        if(vehicle!=classifiedVehicle || Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT,vehicle,-1,false)!=ped.Handle)return;
+        if(vehicle!=classifiedVehicle || VehicleRole(ped,vehicle)!=1)return;
         if(hostPhone!=0 || PhoneInHand(ped) || Function.Call<bool>(Hash.IS_PED_RINGTONE_PLAYING,ped))
             WriteDriverStick(vehicle,y,"phone");
     }
@@ -639,6 +652,67 @@ public class GtavxrPsvr2Crouch : Script
         ResetDriverAim();
     }
 
+    void CheckCarDraw(Ped ped,int vehicle,uint weapon,int now,bool reloading){
+        int stage=carDraw.Poll(now);
+        if(stage==0){
+            // Native VehicleAim is a held action. Allow a short draw animation
+            // after wheel release. Never inject attack or retain a global aim flag.
+            if(carDraw.HoldAim(now) && !reloading && !NativeWeaponWheelOpen() &&
+               !Function.Call<bool>(Hash.GET_MISSION_FLAG) &&
+               !Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,ped) &&
+               Function.Call<bool>(Hash.IS_CONTROL_ENABLED,0,(int)Control.VehicleAim))
+                Function.Call(Hash.SET_CONTROL_VALUE_NEXT_FRAME,0,(int)Control.VehicleAim,1f);
+            return;
+        }
+        int entity=Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,ped,0);
+        bool clip=Function.Call<bool>(Hash.GET_AMMO_IN_CLIP,ped,weapon,recoilClip);
+        uint current=Function.Call<bool>(Hash.GET_CURRENT_PED_WEAPON,ped,drawWeapon,true) ? drawWeapon.GetResult<uint>() : 0;
+        bool visible=entity!=0 && Function.Call<bool>(Hash.IS_ENTITY_VISIBLE,entity) && Function.Call<int>(Hash.GET_ENTITY_ALPHA,entity)>0;
+        uint model=entity!=0 ? Function.Call<uint>(Hash.GET_ENTITY_MODEL,entity) : 0;
+        bool matched=CarDrawCheck.Matches(weapon,current,clip,visible) && CarDrawCheck.ModelMatches(model,drawModel);
+        if(stage==1 && matched)return;
+        bool mission=Function.Call<bool>(Hash.GET_MISSION_FLAG);
+        bool aimEnabled=Function.Call<bool>(Hash.IS_CONTROL_ENABLED,0,(int)Control.VehicleAim);
+        bool builtInWeapon=Function.Call<bool>(Hash.DOES_VEHICLE_HAVE_WEAPONS,vehicle);
+        bool inventory=Function.Call<bool>(Hash.HAS_PED_GOT_WEAPON,ped,weapon,false) &&
+            Function.Call<int>(Hash.GET_AMMO_IN_PED_WEAPON,ped,weapon)>0;
+        bool retry=stage==1 && !matched && !reloading && !Game.IsPaused &&
+            !mission && Game.Player.CanControlCharacter && aimEnabled && !builtInWeapon && inventory &&
+            !Function.Call<bool>(Hash.IS_CUTSCENE_ACTIVE) && !NativeWeaponWheelOpen() &&
+            !Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,ped);
+        if(retry){
+            Function.Call(Hash.SET_CURRENT_PED_WEAPON,ped,weapon,true);
+            Function.Call(Hash.SET_CONTROL_VALUE_NEXT_FRAME,0,(int)Control.VehicleAim,1f);
+            if(entity!=0 && !visible && CarDrawCheck.ModelMatches(model,drawModel))
+                Function.Call(Hash.SET_PED_CURRENT_WEAPON_VISIBLE,ped,true,false,false,false);
+            carDraw.Recheck(now);
+        }
+        if(drawReceipts<60 && !String.IsNullOrEmpty(sessionDirectory)){
+            ++drawReceipts;
+            string record=now+" vehicle="+vehicle+" model="+unchecked((uint)Function.Call<int>(Hash.GET_ENTITY_MODEL,vehicle)).ToString("X8")+
+                " layout="+Function.Call<uint>(Hash.GET_VEHICLE_LAYOUT_HASH,vehicle).ToString("X8")+" weapon="+weapon.ToString("X8")+
+                " current="+current.ToString("X8")+" entity="+entity+" entity_model="+model.ToString("X8")+
+                " expected_model="+drawModel.ToString("X8")+
+                " visible="+visible+" clip_valid="+clip+" driveby="+Function.Call<bool>(Hash.IS_PED_DOING_DRIVEBY,ped)+
+                " check="+stage+" native_equip_requested="+retry+" mission="+mission+" native_aim_enabled="+aimEnabled+
+                " built_in_weapon="+builtInWeapon+" owned_with_ammo="+inventory+" reloading="+reloading;
+            try{File.AppendAllText(Path.Combine(sessionDirectory,"car-draw.log"),record+Environment.NewLine);}
+            catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
+
+    readonly DriverSeatContinuity driverSeat=new DriverSeatContinuity();
+    int sampledSeatFrame=-1,sampledSeatPed,sampledSeatCar,sampledRole;
+    int VehicleRole(Ped ped,int car){
+        int frame=Game.FrameCount;
+        if(frame==sampledSeatFrame && ped.Handle==sampledSeatPed && car==sampledSeatCar)return sampledRole;
+        int owner=Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT,car,-1,false);
+        int attachment=(int)VehicleSeat.None;
+        if(owner==0 && Function.Call<bool>(Hash.IS_PED_SITTING_IN_VEHICLE,ped,car))attachment=(int)ped.SeatIndex;
+        sampledRole=driverSeat.Observe(Environment.TickCount,ped.Handle,car,owner,attachment);
+        sampledSeatFrame=frame;sampledSeatPed=ped.Handle;sampledSeatCar=car;return sampledRole;
+    }
+
     void ApplyDrivebyAim(int input)
     {
         bool driverInput=(input&28)==28 && driverFireExport;
@@ -649,7 +723,9 @@ public class GtavxrPsvr2Crouch : Script
         if(ped==null || !ped.Exists() || !ped.IsAlive){EndVehicleAim();return;}
         int vehicle=Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN,ped,false);
         if(vehicle==0){EndVehicleAim();return;}
-        bool passenger=Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT,vehicle,-1,false)!=ped.Handle;
+        int role=VehicleRole(ped,vehicle);
+        if(role==0){EndVehicleAim();return;}
+        bool passenger=role==2;
         if(passenger){
             if(!passengerExport || vehicle!=classifiedVehicle || !carVehicle || Game.IsPaused ||
                !Function.Call<bool>(Hash.IS_PLAYER_CONTROL_ON,Game.Player.Handle) ||
@@ -694,6 +770,19 @@ public class GtavxrPsvr2Crouch : Script
             ready=shown!=0 && Function.Call<bool>(Hash.IS_ENTITY_VISIBLE,shown);
         }
         bool reloading=Function.Call<bool>(Hash.IS_PED_RELOADING,ped);
+        if(!passenger && ready && driverSidearm && classifiedVehicle==vehicle && (carVehicle || lastBike==vehicle))
+            CheckCarDraw(ped,vehicle,weapon,now,reloading);
+        if(!passenger && driverSidearm && (input&2)!=0 && (input&32)==0){
+            int shown=Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,ped,0);
+            bool matching=shown!=0 && Function.Call<bool>(Hash.IS_ENTITY_VISIBLE,shown) &&
+                Function.Call<int>(Hash.GET_ENTITY_ALPHA,shown)>0 &&
+                CarDrawCheck.ModelMatches(Function.Call<uint>(Hash.GET_ENTITY_MODEL,shown),drawModel) &&
+                Function.Call<bool>(Hash.GET_CURRENT_PED_WEAPON,ped,drawWeapon,true) && drawWeapon.GetResult<uint>()==weapon;
+            if(!matching)ready=false;
+            // Both GTA and the script can produce a shot. After a hidden draw
+            // fails, keep both paths gated until a fresh physical trigger press.
+            if(!matching || blockHiddenDriverShot){blockHiddenDriverShot=true;ready=false;}
+        }
         bool carSmg=selectedSmg && carVehicle && classifiedVehicle==vehicle;
         if(passenger || carSmg)TraceDriverMagazine(ped,vehicle,weapon,input,tracked,reloading,now);
         // A forced reload on an empty pistol can persist across a passenger
@@ -839,12 +928,13 @@ public class GtavxrPsvr2Crouch : Script
                 nextScopeFov=unchecked(now+50);
             }
         }
+        if((input&30)!=30)blockHiddenDriverShot=false;
         stickBrakeAmount=0;
         if((input&28)!=28)ApplyPhoneStick();
         ApplyDrivebyAim(input);
         ApplyDriverBrake(input);
         ObserveWeaponFeedback(input);
-        bool block = fireGuard.ObserveFrame(input);
+        bool block = fireGuard.ObserveFrame(input) || blockHiddenDriverShot;
         if (fireGuard.CheckOnFoot)
         {
             Ped ped = Game.Player.Character;
@@ -888,7 +978,7 @@ public class GtavxrPsvr2Crouch : Script
     void ApplyCarControls(Ped ped,int car){
         if(car==0 || !carControlExport || ped==null || driverVehicle==null ||
            driverVehicle.Handle!=car || !driverVehicle.Exists() ||
-           Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT,car,-1,false)!=ped.Handle){
+           VehicleRole(ped,car)!=1){
             carHands.ReleaseCar();
             return;
         }
@@ -1517,6 +1607,91 @@ public class GtavxrPsvr2Crouch : Script
     [DllImport("gtavxr_native_openxr.dll", CallingConvention=CallingConvention.Cdecl)]
     static extern void GtavxrHudTiming1(int flags);
     bool reportHudTiming=true;
+    [DllImport("gtavxr_native_openxr.dll", CallingConvention=CallingConvention.Cdecl)]
+    static extern int GtavxrWheelSelectionInput1();
+    readonly WheelChoice wheelChoice=new WheelChoice();
+    bool wheelChoiceExport=true;
+    int wheelChoiceRows,checkChoicePed,checkChoiceCar,checkChoiceAt;
+    uint checkChoiceWeapon;
+
+    void SelectionReceipt(string text){
+        if(wheelChoiceRows>=60 || String.IsNullOrEmpty(sessionDirectory))return;
+        ++wheelChoiceRows;
+        try{File.AppendAllText(Path.Combine(sessionDirectory,"weapon-wheel.log"),Environment.TickCount+" "+text+Environment.NewLine);}
+        catch(IOException){}catch(UnauthorizedAccessException){}
+    }
+
+    void UpdateWheelChoice(bool visible,bool held){
+        if(checkChoiceWeapon!=0 && unchecked(Environment.TickCount-checkChoiceAt)>=0){
+            uint wanted=checkChoiceWeapon;checkChoiceWeapon=0;
+            Ped actor=Game.Player.Character;
+            if(actor!=null && actor.Exists() && actor.Handle==checkChoicePed &&
+               (Function.Call<bool>(Hash.IS_PED_IN_ANY_VEHICLE,actor,false) ? Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN,actor,false) : 0)==checkChoiceCar){
+                uint selectedNow=Function.Call<uint>(Hash.GET_SELECTED_PED_WEAPON,actor);
+                uint currentNow=Function.Call<bool>(Hash.GET_CURRENT_PED_WEAPON,actor,drawWeapon,true) ? drawWeapon.GetResult<uint>() : 0;
+                int obj=Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,actor,0);
+                uint model=obj!=0 ? Function.Call<uint>(Hash.GET_ENTITY_MODEL,obj) : 0;
+                SelectionReceipt("result wanted="+wanted.ToString("X8")+" selected="+selectedNow.ToString("X8")+
+                    " equipped="+currentNow.ToString("X8")+" model="+model.ToString("X8")+
+                    " visible="+(obj!=0 && Function.Call<bool>(Hash.IS_ENTITY_VISIBLE,obj) && Function.Call<int>(Hash.GET_ENTITY_ALPHA,obj)>0));
+            }
+        }
+        if(!wheelChoiceExport || (!visible && !wheelChoice.Active))return;
+        int input;
+        try{input=GtavxrWheelSelectionInput1();}catch(EntryPointNotFoundException){wheelChoiceExport=false;return;}
+        Ped ped=Game.Player.Character;
+        if((input&5)!=1 || ped==null || !ped.Exists() || !ped.IsAlive || Game.IsPaused ||
+           Function.Call<bool>(Hash.IS_CUTSCENE_ACTIVE) || Function.Call<bool>(Hash.IS_PLAYER_SWITCH_IN_PROGRESS) ||
+           Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,ped)){
+            wheelChoice.Reset();return;
+        }
+        int car=Function.Call<bool>(Hash.IS_PED_IN_ANY_VEHICLE,ped,false) ? Function.Call<int>(Hash.GET_VEHICLE_PED_IS_IN,ped,false) : 0;
+        if((car==0 && !Function.Call<bool>(Hash.IS_PED_ON_FOOT,ped)) || (car!=0 && (VehicleRole(ped,car)!=1 ||
+                      Function.Call<bool>(Hash.DOES_VEHICLE_HAVE_WEAPONS,car)))){
+            wheelChoice.Reset();return;
+        }
+        uint selected=Function.Call<uint>(Hash.GET_SELECTED_PED_WEAPON,ped);
+        int now=Environment.TickCount;
+        if(visible && (input&2)!=0){
+            uint highlight=Function.Call<uint>(Hash.HUD_GET_WEAPON_WHEEL_CURRENTLY_HIGHLIGHTED);
+            int slot=wheelChoice.Slot;
+            uint top=slot>=0 ? Function.Call<uint>(Hash.HUD_GET_WEAPON_WHEEL_TOP_SLOT,slot) : 0;
+            if(highlight!=0 && (slot<0 || (highlight!=wheelChoice.Highlight && highlight!=top))){
+                slot=-1;
+                for(int i=0;i<8;i++){
+                    if(Function.Call<uint>(Hash.HUD_GET_WEAPON_WHEEL_TOP_SLOT,i)==highlight){slot=i;break;}
+                }
+                top=slot>=0 ? highlight : 0;
+            }
+            if(!wheelChoice.Active || wheelChoice.Highlight!=highlight || wheelChoice.Top!=top)
+                SelectionReceipt("wheel actor="+ped.Handle+" vehicle="+car+" slot="+slot+" highlight="+highlight.ToString("X8")+
+                    " top="+top.ToString("X8")+" selected="+selected.ToString("X8")+" drawn="+((input&8)!=0));
+            wheelChoice.Observe(now,ped.Handle,car,selected,slot,highlight,top,(input&8)!=0);
+            return;
+        }
+        if(!wheelChoice.Active)return;
+        if((input&2)!=0){wheelChoice.Reset();return;}
+        if(held)return;
+        uint target=wheelChoice.Release(now,ped.Handle,car,selected);
+        if(target==0 || !Game.Player.CanControlCharacter)return;
+        if(target==ElStrickler || target==(uint)WeaponHash.Unarmed || !Function.Call<bool>(Hash.IS_WEAPON_VALID,target) ||
+           !Function.Call<bool>(Hash.HAS_PED_GOT_WEAPON,ped,target,false))return;
+        if(car!=0 && (!IsDriverSidearm(target,(WeaponGroup)Function.Call<uint>(Hash.GET_WEAPONTYPE_GROUP,target)) ||
+           Function.Call<bool>(Hash.GET_MISSION_FLAG)))return;
+        bool got=Function.Call<bool>(Hash.GET_CURRENT_PED_WEAPON,ped,drawWeapon,true);
+        uint current=got ? drawWeapon.GetResult<uint>() : 0;
+        SelectionReceipt("actor="+ped.Handle+" vehicle="+car+" wanted="+target.ToString("X8")+
+            " selected="+selected.ToString("X8")+" equipped="+current.ToString("X8"));
+        checkChoiceWeapon=target;checkChoicePed=ped.Handle;checkChoiceCar=car;checkChoiceAt=unchecked(now+350);
+        int entity=Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,ped,0);
+        uint expected=Function.Call<uint>(Hash.GET_WEAPONTYPE_MODEL,target);
+        bool matching=entity!=0 && CarDrawCheck.ModelMatches(Function.Call<uint>(Hash.GET_ENTITY_MODEL,entity),expected);
+        if(selected!=target || current!=target || !matching){
+            Function.Call(Hash.SET_CURRENT_PED_WEAPON,ped,target,true);
+            if(car!=0)carDraw.Reset();
+        }
+    }
+
     void SampleHudTiming(){
         if(!reportHudTiming)return;
         try{
@@ -1524,6 +1699,7 @@ public class GtavxrPsvr2Crouch : Script
             bool held=Function.Call<bool>(Hash.IS_CONTROL_PRESSED,0,37) ||
                       Function.Call<bool>(Hash.IS_DISABLED_CONTROL_PRESSED,0,37);
             GtavxrHudTiming1((visible?1:0) | (held?2:0));
+            UpdateWheelChoice(visible,held);
         }catch(EntryPointNotFoundException){reportHudTiming=false;}
          catch(DllNotFoundException){reportHudTiming=false;}
     }
@@ -1611,8 +1787,9 @@ public class GtavxrPsvr2Crouch : Script
                         driverBike = vehicle;
                     }
                 }else if(carVehicle && vehicle!=0){
-                    if(Function.Call<int>(Hash.GET_PED_IN_VEHICLE_SEAT,vehicle,-1,false)==p.Handle)driverCar=vehicle;
-                    else {
+                    int role=VehicleRole(p,vehicle);
+                    if(role==1)driverCar=vehicle;
+                    else if(role==2){
                         passengerVehicle=vehicle;
                         // Companion bit 8 distinguishes a passenger transfer from leaving the car.
                         if(p.IsAlive && !Game.IsPaused && !Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,p))
@@ -1622,7 +1799,7 @@ public class GtavxrPsvr2Crouch : Script
             }
             else if (p.IsAlive && !Function.Call<bool>(Hash.IS_PED_IN_ANY_VEHICLE, p, true))
             {
-                classifiedVehicle=0;cycleVehicle=quadVehicle=carVehicle=false;
+                driverSeat.Reset();classifiedVehicle=0;cycleVehicle=quadVehicle=carVehicle=false;
                 if(!StoryInteractions.NativeFeet && FootSampleDue(now) && bodyPose.NeedsFoot(p) && Function.Call<bool>(Hash.IS_PED_ON_FOOT,p) &&
                    Function.Call<bool>(Hash.IS_PED_STILL,p) && Function.Call<uint>(Hash.GET_SELECTED_PED_WEAPON,p)==0xA2719263u &&
                    !Function.Call<bool>(Hash.IS_CONTROL_PRESSED,0,24) && !Function.Call<bool>(Hash.IS_CONTROL_PRESSED,0,25))
@@ -2265,6 +2442,74 @@ internal static class PhysicalMeleeAudio
         Function.Call(Hash.DRAW_MARKER,28,pos.X,pos.Y,pos.Z,0f,0f,0f,0f,0f,0f,
             .022f,.022f,.022f,255,210,20,195,false,false,2,false,0,0,false);
     }
+    // GTA's original railgun has one native round per clip. Let GTA handle the
+    // reload first, then reconcile an empty clip only for an accepted VR reload.
+    internal static bool RailLoadAccepted(uint before,uint after){
+        if((before&after&1)==0)return false;
+        uint oldMag=before>>5,mag=after>>5;
+        return (oldMag==3 && mag==4) || (mag==5 && oldMag!=5);
+    }
+    internal static bool RailLeverFeed(uint before,uint after,int clip,int total){
+        // Both samples must describe the installed magazine and an empty VR
+        // chamber. The game reports lever pickup as slide HOME -> HELD.
+        return before==17 && after==19 && clip==0 && total>0;
+    }
+    static int railActor,railEntity,railStart,railLastSample,railRows;
+    static int railLastAmmo=-2,railLastClip=-2;
+    static uint railLastState;
+    static bool railPending;
+    static readonly OutputArgument railClip=new OutputArgument();
+    static void RailReloadTick(Ped player,uint weapon,uint state,ulong token){
+        int now=Game.GameTime;
+        bool same=weapon==chamberWeapon && token!=0 && token==chamberToken && railActor==player.Handle;
+        if(!same || (state>>5==1 || state>>5==2))railPending=false;
+        bool accepted=same && RailLoadAccepted(chamberState,state);
+        // A physically inserted magazine can return straight to idle when the VR
+        // machine declines a reload. Only ask GTA to process that request.
+        bool requestNative=same && (chamberState>>5)==3 && (state>>5)==0 && (state&1)!=0;
+        if(state==0 && Function.Call<bool>(Hash.IS_CONTROL_JUST_PRESSED,0,(int)Control.Reload))
+            requestNative=true;
+        bool changed=state!=railLastState || !same;
+        if(!requestNative && !accepted && !railPending && !changed && unchecked((uint)(now-railLastSample))<100)return;
+        // While the physical machine is inactive, limit readback to 10 Hz as well.
+        if(!requestNative && state==0 && railLastState==0 && unchecked((uint)(now-railLastSample))<100)return;
+        railLastSample=now;
+        int entity=Function.Call<int>(Hash.GET_CURRENT_PED_WEAPON_ENTITY_INDEX,player,0);
+        bool sameInstance=same && entity!=0 && entity==railEntity;
+        if(!sameInstance){railPending=false;accepted=false;if(entity!=railEntity)requestNative=false;}
+        railActor=player.Handle;railEntity=entity;
+        int clip=Function.Call<bool>(Hash.GET_AMMO_IN_CLIP,player,weapon,railClip)?railClip.GetResult<int>():-1;
+        int total=Function.Call<int>(Hash.GET_AMMO_IN_PED_WEAPON,player,weapon);
+        if(accepted && entity!=0 && clip==0 && total>0){railPending=true;railStart=now;}
+        bool nativeStarted=requestNative && entity!=0 && clip==0 && total>0 &&
+            !Function.Call<bool>(Hash.IS_PED_RELOADING,player) && Function.Call<bool>(Hash.MAKE_PED_RELOAD,player);
+        bool leverFeed=sameInstance && RailLeverFeed(chamberState,state,clip,total);
+        bool synced=false;
+        if(leverFeed && !Function.Call<bool>(Hash.IS_PED_RELOADING,player) &&
+           Function.Call<int>(Hash.GET_MAX_AMMO_IN_CLIP,player,weapon,true)==1){
+            // Stage the one round while the hand is still on the lever. The
+            // game's physical machine decides whether the stroke chambers it.
+            synced=Function.Call<bool>(Hash.SET_AMMO_IN_CLIP,player,weapon,1);
+        }
+        if(railPending){
+            uint age=unchecked((uint)(now-railStart));
+            if(age>1300 || clip!=0 || total<=0 || entity==0 || !same || ((state>>5)!=4 && (state>>5)!=5))railPending=false;
+            else if(age>=160 && !Function.Call<bool>(Hash.IS_PED_RELOADING,player) &&
+                    Function.Call<int>(Hash.GET_MAX_AMMO_IN_CLIP,player,weapon,true)==1){
+                railPending=false;
+                synced=Function.Call<bool>(Hash.SET_AMMO_IN_CLIP,player,weapon,1);
+            }
+        }
+        if(railRows<220 && !String.IsNullOrEmpty(diagnosticDir) &&
+           (state!=railLastState || total!=railLastAmmo || clip!=railLastClip || accepted || synced || requestNative)){
+            railRows++;
+            try{File.AppendAllText(Path.Combine(diagnosticDir,"railgun-reload.log"),String.Format(CultureInfo.InvariantCulture,
+                "{0} entity={1} mag={2} slide={3} loaded={4} active={5} total={6} clip={7} accepted={8} clip_sync={9} native_request={10} native_started={11} lever_feed={12}\n",
+                now,entity,state>>5,(state>>1)&3,(state>>3)&1,state&1,total,clip,accepted,synced,requestNative,nativeStarted,leverFeed));}
+            catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+        railLastState=state;railLastAmmo=total;railLastClip=clip;
+    }
     static void ChamberTick(Ped player,uint weapon){
         ulong token;uint state;
         if(!chamberAvailable)return;
@@ -2286,6 +2531,8 @@ internal static class PhysicalMeleeAudio
                 state&1,state>>5,(state>>1)&3,(state>>3)&1));}
             catch(IOException){}catch(UnauthorizedAccessException){}
         }
+        if(weapon==0x6D544C99u)RailReloadTick(player,weapon,state,token);
+        else if(railActor!=0){railPending=false;railActor=railEntity=0;railLastState=0;railLastAmmo=railLastClip=-2;}
         if(rifleFeedback && state!=0)RifleGuide(player,state);
         if(sniperFeedback)ObserveScopeEntry(player,weapon);
         if(machineGunFeedback)MachineGunGuide(player,weapon,state,token);
@@ -2311,15 +2558,15 @@ internal static class PhysicalMeleeAudio
         uint events;
         try{events=GtavxrReadMeleeAudio1();}
         catch(EntryPointNotFoundException){available=false;return;}
-        if(Game.IsPaused){chamberState=0;ClearTool();return;}
+        if(Game.IsPaused){railPending=false;railActor=0;chamberState=0;ClearTool();return;}
         Ped p=Game.Player.Character;
-        if(p==null || !p.Exists()){chamberState=0;ClearTool();return;}
+        if(p==null || !p.Exists()){railPending=false;railActor=0;chamberState=0;ClearTool();return;}
         if(Function.Call<bool>(Hash.IS_CONTROL_PRESSED,0,140) || Function.Call<bool>(Hash.IS_DISABLED_CONTROL_PRESSED,0,140)){
             lastButton=Environment.TickCount;lastButtonActor=p.Handle;
         }
         if(p.IsDead || p.IsInVehicle() || !Game.Player.CanControlCharacter ||
            Function.Call<bool>(Hash.IS_PED_RUNNING_MOBILE_PHONE_TASK,p) || GtavxrPsvr2Crouch.NativeWeaponWheelOpen()){
-            chamberState=0;ClearTool();return;
+            railPending=false;railActor=0;chamberState=0;ClearTool();return;
         }
         uint weapon=Function.Call<uint>(Hash.GET_SELECTED_PED_WEAPON,p);
         ChamberTick(p,weapon);
@@ -3338,6 +3585,90 @@ internal sealed class StickSprint
     }
 }
 
+// Probe once after native draw has had time to finish, and once more only if
+// an equip was requested. A new draw, vehicle, ped or selection starts fresh.
+// Follow the native HUD's weapon within the active sector. The player may
+// cycle that sector several times without moving the stick into another one.
+internal sealed class WheelChoice {
+    internal int Slot {get;private set;}
+    internal uint Highlight {get;private set;}
+    internal uint Top {get{return desired;}}
+    internal bool Active {get;private set;}
+    int actor,vehicle,last,release;
+    uint entry,first,previous,desired;
+    bool changed,released,driverDrawn;
+    internal WheelChoice(){Reset();}
+    internal void Reset(){Active=changed=released=false;Slot=-1;Highlight=first=previous=desired=0;}
+    internal void Observe(int now,int ped,int car,uint selected,int slot,uint highlight,uint top,bool drawn=false){
+        if(!Active || released || actor!=ped || vehicle!=car || unchecked((uint)(now-last))>350){
+            Reset();Active=true;actor=ped;vehicle=car;entry=selected;driverDrawn=drawn;
+        }
+        last=now;
+        if(slot!=Slot || slot<0 || highlight==0 || top==0){
+            Slot=highlight!=0 && top!=0 ? slot : -1;
+            first=desired=top;previous=0;changed=false;
+        }else if(top!=desired){
+            previous=desired;desired=top;changed=true;
+        }
+        Highlight=highlight;
+    }
+    internal uint Release(int now,int ped,int car,uint selected){
+        if(!Active)return 0;
+        bool commit=vehicle==0 ? changed : driverDrawn && Slot>=0 && desired!=0 && (changed || desired!=entry);
+        if(!commit || actor!=ped || vehicle!=car || unchecked((uint)(now-last))>350){
+            Reset();return 0;
+        }
+        if(!released){released=true;release=now;return 0;}
+        if(unchecked((uint)(now-release))<100)return 0;
+        uint result=selected==entry || selected==first || selected==previous || selected==desired ? desired : 0;
+        Reset();return result;
+    }
+}
+
+internal sealed class DriverSeatContinuity {
+    int actor,vehicle,confirmed;
+    internal void Reset(){actor=vehicle=0;}
+    // 0 unknown, 1 driver, 2 passenger. Only a recent positive native driver
+    // observation can be bridged by the player's independent attached seat.
+    internal int Observe(int now,int ped,int car,int owner,int attached){
+        if(owner==ped && ped!=0 && car!=0){actor=ped;vehicle=car;confirmed=now;return 1;}
+        if(owner==0 && attached==(int)VehicleSeat.Driver && ped==actor && car==vehicle &&
+           car!=0 && unchecked((uint)(now-confirmed))<=450)return 1;
+        Reset();
+        return owner!=0 || attached>=0 ? 2 : 0;
+    }
+}
+
+internal sealed class CarDrawCheck
+{
+    int phase,started;
+    public void Reset(){phase=0;}
+    public void Recheck(int now){phase=2;started=now;}
+    public bool HoldAim(int now){return phase==2 && unchecked((uint)(now-started))<200;}
+    public static bool Matches(uint selected,uint current,bool clip,bool visible){
+        return selected==current && clip && visible;
+    }
+    public static bool ModelMatches(uint actual,uint expected){
+        if(expected==0 || actual==0)return false;
+        if(actual==expected)return true;
+        // GTA may expose the "_hi" drawable. Extend the game's Jenkins name
+        // hash with that suffix without needing a list of all supported models.
+        unchecked{
+            uint h=expected*0x3fff8001u;
+            h^=h>>11 ^ h>>22;
+            h*=0x38e38e39u;
+            foreach(char c in "_hi"){h+=c;h+=h<<10;h^=h>>6;}
+            h+=h<<3;h^=h>>11;h+=h<<15;
+            return actual==h;
+        }
+    }
+    public int Poll(int now){
+        if(phase==0){phase=1;started=now;return 0;}
+        if(phase==3 || unchecked((uint)(now-started))<600)return 0;
+        int result=phase;phase=3;return result;
+    }
+}
+
 internal sealed class DriverShotTrigger
 {
     internal static bool DriveControl(float y,VehicleType type,out Control control,out float amount)
@@ -3602,6 +3933,7 @@ internal sealed class BikeBodyPose
     Vector3 failedEye,failedFace;
     int savedAnchor=-1,anchorSince;
     bool storedAnchor,driveBy,resumeClip,temporaryAimFit,hasFitEye;
+    int lastAimFitCheck;
     Vector3 fittedEye;
     readonly FixedViewRider skin=new FixedViewRider();
     enum Phase { Baseline, Loading, Trial, Riding, Finished }
@@ -3774,6 +4106,7 @@ internal sealed class BikeBodyPose
         return worst;
     }
     internal void Apply(){
+        skin.RefreshBikeApproach(bike==null ? 0 : bike.Handle);
         if(skin.Active){if(!skin.Apply())End();return;}
         if(targetMask==0)return;
         if(!Function.Call<bool>(Hash.IS_PED_SITTING_IN_VEHICLE,ped.Handle,bike.Handle)){End();return;}
@@ -3870,7 +4203,9 @@ internal sealed class BikeBodyPose
             float gripMiss=skin.UpdateHands(ped,bike,bikeModel,armBones,held,barL,barR,Log,leanMode,nativeRightHand);
             if(state<0 || (!bicycle && dictionary==null)){End();revision=-1;return;}
             if(revision!=serial){Reset(now);revision=serial;}
-            skin.Bars(held,barL,barR);
+            skin.Bars(held,barL,barR,nativeRightHand,phone);
+            if(parked && state==1 && skin.Active)
+                skin.ObserveEye(bike.Matrix.InverseTransformPoint(Point(eye,0)));
             if(nativeRightHand){
                 if(!driveBy){
                     resumeClip=playing;
@@ -3889,8 +4224,16 @@ internal sealed class BikeBodyPose
                     temporaryAimFit=true;
                     if(!hasFitEye){fittedEye=bike.Matrix.InverseTransformPoint(Point(eye,0));hasFitEye=true;}
                     if(skin.Start(ped,bike,Face((Point(lengths,0)-Point(lengths,4)).Length()),fittedEye,lengths,barL,barR,now))
-                        skin.Bars(held,barL,barR);
+                        skin.Bars(held,barL,barR,nativeRightHand,phone);
                     else Log("Drive-by fit unavailable: "+skin.Reason);
+                }
+                if(!bicycle && hasFitEye && (!driveBy || Elapsed(now,lastAimFitCheck)>=2000)){
+                    lastAimFitCheck=now;
+                    var a=Point(lengths,0);var b=Point(lengths,4);
+                    var aimFace=Face((a-b).Length());
+                    Log(String.Format(CultureInfo.InvariantCulture,
+                        "Drive-by fit active={0} parked={1} fitted_eye_minus_face_forward_m={2:F3} collar_clear={3} using_riding_torso={4}",
+                        skin.Active,parked,fittedEye.Y-aimFace.Y,MeasuredCollarFits(fittedEye,a,b),skin.UsingRidingTorso));
                 }
                 driveBy=true;
                 return;
@@ -3917,8 +4260,6 @@ internal sealed class BikeBodyPose
             float contactLimit=skin.HandsActive ? .025f : .065f;
             if(phase==Phase.Finished)return;
             if(phase==Phase.Riding){
-                if(parked && state==1 && skin.Active)
-                    skin.ObserveEye(bike.Matrix.InverseTransformPoint(Point(eye,0)));
                 if(!skin.Active || held!=3 || !skin.HeldContact || !(contact<=contactLimit))anchorSince=0;
                 else if(anchorSince==0)anchorSince=now;
                 if(verified && !storedAnchor && anchorSince!=0 && Elapsed(now,anchorSince)>=350){
@@ -4238,6 +4579,17 @@ internal sealed class FixedViewRider
     static extern float BikeHandsUpdatePose105(long token,int mask,int weapon,float lx,float ly,float lz,float rx,float ry,float rz);
     readonly float[] approachDelta=new float[6];
     bool approachExport=true;
+    int approachVehicle;
+    Matrix approachToPed;
+    internal void RefreshBikeApproach(int vehicle){
+        if(vehicle==0 || vehicle!=approachVehicle || !HandsActive || !approachExport)return;
+        try{
+            uint valid=GtavxrBikeApproach1(vehicle,approachDelta);
+            var left=approachToPed.TransformVector(new Vector3(approachDelta[0],approachDelta[1],approachDelta[2]));
+            var right=approachToPed.TransformVector(new Vector3(approachDelta[3],approachDelta[4],approachDelta[5]));
+            BikeHandsApproach105(handToken,valid,left.X,left.Y,left.Z,right.X,right.Y,right.Z);
+        }catch(EntryPointNotFoundException){approachExport=false;}
+    }
     [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
     static extern uint GtavxrBikeApproach1(int vehicle,[Out] float[] xyz);
     [DllImport("GtavxrBikePose105.dll",CallingConvention=CallingConvention.Cdecl)]
@@ -4387,14 +4739,8 @@ internal sealed class FixedViewRider
         var forward=bikeToPed.TransformVector(new Vector3(0,1,0)).Normalized;
         var up=bikeToPed.TransformVector(Up).Normalized;
         BikeHandsLean105(handToken,leanMode,forward.X,forward.Y,forward.Z,up.X,up.Y,up.Z);
-        if(approachExport){
-            try{
-                uint valid=GtavxrBikeApproach1(vehicle.Handle,approachDelta);
-                var a=bikeToPed.TransformVector(new Vector3(approachDelta[0],approachDelta[1],approachDelta[2]));
-                var b=bikeToPed.TransformVector(new Vector3(approachDelta[3],approachDelta[4],approachDelta[5]));
-                BikeHandsApproach105(handToken,valid,a.X,a.Y,a.Z,b.X,b.Y,b.Z);
-            }catch(EntryPointNotFoundException){approachExport=false;}
-        }
+        approachVehicle=vehicle.Handle;
+        approachToPed=bikeToPed;
         float miss=PublishBars(handToken,model,mask,bikeToPed,l,r,weapon);
         if(reportedHandMask!=mask && miss>=0){
             reportedHandMask=mask;
@@ -4463,6 +4809,11 @@ internal sealed class FixedViewRider
     int freeMask;
     bool leased;
     readonly Matrix[] groupChanges=new Matrix[15];
+    // Bike-local targets from a collar-clear riding frame, scoped to this mount.
+    readonly Matrix[] ridingRoots=new Matrix[3];
+    readonly Vector3[] ridingShoulders=new Vector3[2];
+    bool hasRidingTorso,nativeHandUse,usingPhone;
+    internal bool UsingRidingTorso {get{return hasRidingTorso && nativeHandUse && !usingPhone;}}
     readonly Vector3[] jointsLocal=new Vector3[15];
     EntityBone[] bones;
     int[] groups,parents;
@@ -4741,6 +5092,7 @@ internal sealed class FixedViewRider
         return groups[headIndex]==Neck && groups[fingersL]==5 && groups[fingersR]==8 || Reject("bone hierarchy head="+headIndex+" wrists="+groups[fingersL]+","+groups[fingersR]);
     }
     internal void Release(){
+        hasRidingTorso=nativeHandUse=usingPhone=false;
         if(bike==null)return;
         if(poseToken>0)BikePoseEnd105(poseToken);
         poseToken=lateApplications=0;cyclePose=false;
@@ -4872,7 +5224,12 @@ internal sealed class FixedViewRider
         }
         started=now;return true;
     }
-    internal void Bars(int mask,Vector3 gl,Vector3 gr){held=mask;leftBar=gl;rightBar=gr;}
+    internal void Bars(int mask,Vector3 gl,Vector3 gr,bool nativeHand=false,bool phone=false){
+        held=mask;leftBar=gl;rightBar=gr;nativeHandUse=nativeHand;usingPhone=phone;
+    }
+    internal static Matrix ChangeToRidingRoot(Matrix animated,Matrix riding){
+        return Matrix.Invert(animated)*riding;
+    }
     internal bool CycleViewFits(Vector3 eye){
         if(!cyclePose || unchecked((uint)(Environment.TickCount-started))<350 || BikeCycleRead105(poseToken,cyclePoints)!=1)return false;
         Matrix unused;Matrix toBike=RiderToBike(ped.Matrix,bike.Matrix,out unused);
@@ -4937,19 +5294,35 @@ internal sealed class FixedViewRider
         }
         leftPalm=(toBike.TransformPoint(Position(native[fingersL]))-jointsLocal[5])*.5f;
         rightPalm=(toBike.TransformPoint(Position(native[fingersR]))-jointsLocal[8])*.5f;
-        HeldContact=held==3 && blend>=1 && (ridingEye-faceNow).Length()<=.0551f &&
+        bool fitted=blend>=1 && (ridingEye-faceNow).Length()<=.0551f &&
             BikeBodyPose.CollarFits(ridingEye,groupChanges[Neck].TransformPoint(jointsLocal[Neck]),
                 groupChanges[Torso].TransformPoint(jointsLocal[3]),groupChanges[Torso].TransformPoint(jointsLocal[6]));
+        HeldContact=held==3 && fitted;
+        if(!nativeHandUse && fitted && (held==3 || !hasRidingTorso)){
+            for(int j=Pelvis;j<=Neck;j++)ridingRoots[j]=native[joints[j]]*toBike*groupChanges[j];
+            for(int h=0;h<2;h++)ridingShoulders[h]=groupChanges[Torso].TransformPoint(jointsLocal[FirstLimb+3*h]);
+            hasRidingTorso=true;
+        }
+        // The drive-by animation can move the whole spine forward even with the same
+        // saddle fit. Keep the last fitted roots in bike space while the arms animate.
+        bool anchor=UsingRidingTorso;
+        if(anchor){
+            for(int j=Pelvis;j<=Neck;j++)if(!(Math.Abs((native[joints[j]]*toBike).Determinant())>1e-5f))anchor=false;
+            if(anchor)for(int j=Pelvis;j<=Neck;j++)groupChanges[j]=ChangeToRidingRoot(native[joints[j]]*toBike,ridingRoots[j]);
+        }
         for(int limb=0;limb<4;limb++){
             int j=FirstLimb+limb*3;
+            Matrix proximal=groupChanges[limb<2 ? Torso : Pelvis];
+            if(anchor && limb<2)
+                proximal*=Matrix.Translation(ridingShoulders[limb]-proximal.TransformPoint(jointsLocal[j]));
             if(latePose && limb<2 && (hostWrists || (held&(1<<limb))!=0)){
                 // The native pass solves this arm against GTA's final animated wrist.
-                groupChanges[j]=groupChanges[Torso];
+                groupChanges[j]=proximal;
                 groupChanges[j+1]=groupChanges[j+2]=Matrix.Identity;
                 continue;
             }
             Vector3 a=jointsLocal[j],e=jointsLocal[j+1],w=jointsLocal[j+2],target=w;
-            Vector3 start=groupChanges[limb<2 ? Torso : Pelvis].TransformPoint(a);
+            Vector3 start=proximal.TransformPoint(a);
             Matrix wristTurn=Matrix.Identity;
             if(limb<2){
                 if((held&(1<<limb))!=0)target=limb==0 ? leftBar-leftPalm : rightBar-rightPalm;

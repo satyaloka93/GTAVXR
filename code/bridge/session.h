@@ -312,6 +312,7 @@ inline unsigned heldMelee(uint64_t now){
     return now>=tick && now-tick<=150 ? unsigned(sample&7) : 0;
 }
 inline std::atomic<uint64_t> reloadClick{0};
+inline std::atomic<uint64_t> weaponWheelInput{0};
 inline std::atomic<uint64_t> characterWheelSample{0},characterWheelOpened{0},palmImpact[2]{},pedDamageImpact[2]{},meleeSwingRequest[2]{};
 inline std::atomic<bool> senseGearRequested{false}, senseGunRequested{false};
 inline std::atomic<uint64_t> armedFeedback{0}, pendingShot{0};
@@ -709,6 +710,10 @@ struct Session {
     bool passengerControls=false;
     int shoulderVehicle=0;
     bool shoulderGrip=false,shoulderPressed=false,hostRightGrip=false;
+    // Hold the host's aim grip low until GTA has consumed the radial release.
+    int wheelResumeVehicle=0;
+    bool driverSelecting=false;
+    bool selectionReleaseSample=false;
     bool bikeChord=true,carChord=true;
     gx_car::Controls carControls;
     gx_car::Rim rim;
@@ -743,6 +748,7 @@ struct Session {
     uint64_t nextFootHeadingLog=0;
     bool bodyRelativeOnFoot=false;
     bool gripLatchEnabled=true, bikeBarsEnabled=true, bikeAlignView=true, bikeBodyFit=false;
+    int bikeDeadzoneCompensation=gx_bike_settings::deadzoneCompensation.initial;
     int bikeSensitivity=gx_bike_settings::sensitivity.initial;
     GxPose barTargets[2]{},bikeVisualGrip[2]{},gripCenter=gx_panel::identity();
     bool useGripCenter=false,gripFitArmed=false,finishGripPress=false;
@@ -802,7 +808,7 @@ struct Session {
     }
     void clear_vehicle_grip() {
         if(shoulderGrip)requireCarRelease();
-        shoulderVehicle=0;shoulderGrip=shoulderPressed=hostRightGrip=false;
+        shoulderVehicle=wheelResumeVehicle=0;selectionReleaseSample=driverSelecting=shoulderGrip=shoulderPressed=hostRightGrip=false;
         select_driveby(0);
         reset_wheel(0);
         if(gripVehicle && (bikeWeapon.equipped || bikeWeapon.guarding()))requireCarRelease();
@@ -1070,7 +1076,8 @@ struct Session {
                 bikePhoneRelease=false;
             in.grip[1]=in.trigger[1]=0;
         }
-        const bool wheelInput=!overlayState.visible || (shoulderGrip && overlayState.version==2);
+        const bool radial=overlayState.visible && overlayState.version==2;
+        const bool wheelInput=!overlayState.visible || ((shoulderGrip || wheelResumeVehicle) && radial);
         // A passenger has no steering lease. Recognize the seat before GTA
         // creates the held model, and never use the proximity latch here.
         const bool passenger=seated && !car.vehicle && !bikeDriver && !phone && freshPassengerSeat(now);
@@ -1119,12 +1126,17 @@ struct Session {
                  useGripCenter ? gx_panel::compose(barTargets[0],gripCenter) : barTargets[0])));
         if(start){
             shoulderGrip=true;
+            selectionReleaseSample=false;
             if(car.vehicle)carControls.latch.releaseHand(1);else gripLatch.releaseHand(1);
         }
+        if(wheelResumeVehicle && (wheelResumeVehicle!=driver || phone || !tracked || start))
+            wheelResumeVehicle=0;
+        const bool resuming=wheelResumeVehicle!=0;
         const bool selecting=shoulderGrip;
+        driverSelecting=driver>0 && (selecting || resuming);
         const bool prime=atEar && !high && raw<.25f;
         shoulderPressed=high || !tracked;
-        if(selecting){in.grip[1]=0;in.trigger[1]=0;}
+        if(selecting || resuming){in.grip[1]=0;in.trigger[1]=0;}
         if(passenger){
             if(gripVehicle){gripVehicle=0;set_bar_held(0,now);bikeBars={};bikeAimVehicle=0;}
             const bool was=passengerWeapon.equipped;
@@ -1139,9 +1151,24 @@ struct Session {
         if(selecting){
             // A toggled drive-by supplies a continuous virtual R1. GTA needs a
             // low sample before the shoulder press and on the selection release.
-            in.grip[1]=start && hostRightGrip ? 0.f : raw;
+            const bool released=raw<.25f;
+            const float x=in.stick[1][0],y=in.stick[1][1];
+            // GTA commits the previous stick sample on release. If the player
+            // deflects and releases together, let the radial see that final sector.
+            const bool deliverChoice=released && radial && !selectionReleaseSample && x*x+y*y>=.55f*.55f;
+            selectionReleaseSample=deliverChoice;
+            in.grip[1]=start && hostRightGrip ? 0.f : (!released || deliverChoice) ? 1.f : 0.f;
             in.trigger[1]=0;
-            if(raw<.25f){shoulderGrip=false;if(trigger>=.20f)exitTriggers|=2;}
+            if(released && !deliverChoice){
+                shoulderGrip=false;
+                if(driver>0 && (bikeDriver ? bikeWeapon.equipped : carControls.aiming()))
+                    wheelResumeVehicle=driver;
+                if(trigger>=.20f)exitTriggers|=2;
+            }
+        }else if(resuming){
+            in.grip[1]=in.trigger[1]=0;
+            // Give GTA one neutral sample in gameplay after the wheel disappears.
+            if(!overlayState.visible && !atEar && raw<.25f && trigger<.20f)wheelResumeVehicle=0;
         }else if(prime && !passenger)in.grip[1]=0;
         hostRightGrip=in.grip[1]>=.7f || (hostRightGrip && in.grip[1]>=.25f);
     }
@@ -1154,7 +1181,20 @@ struct Session {
             if(!seated || now>car.tick+150 || !wheelTick || now-wheelTick>150){
                 publishCarCommand({});
                 carControls.wheel.reset();carControls.steering=0;
+                // A stereo capture can stall the wheel reports for several frames.
+                // Keep a previously drawn weapon through a brief gap in the same
+                // driver's geometry. Steering and firing still need fresh samples.
+                const bool keepDrawn=carControls.aiming() && seated && car.vehicle==carIdentity &&
+                    state==XR_SESSION_STATE_FOCUSED && (in.active_hands & triggers & grips & 2) &&
+                    now<=car.tick+500 && wheelTick && now<=wheelTick+500 &&
+                    (carChord || in.grip[1]>=.45f);
                 carControls.update(in.grip,in.trigger[1],0,rimDistance,gripLatchEnabled,now,sideGrip,carChord);
+                if(keepDrawn){
+                    carControls.weapon.equipped=true;
+                    carControls.weapon.waitForTrigger=true;
+                    in.grip[1]=1.f;
+                    in.trigger[1]=0.f;
+                }
                 return;
             }
             unsigned before=carControls.held;
@@ -1352,11 +1392,16 @@ struct Session {
         const double dt=bikeInputMs ? (now-bikeInputMs)*.001 : 0;
         bikeInputMs=now;
         float steer;
-        if (bikeBars.update(vehicle!=0,bikeBarsEnabled,held,tracked,left,right,steer,dt,bikeSensitivity)) {
+        if (bikeBars.update(vehicle!=0,bikeBarsEnabled,held,tracked,left,right,steer,dt,bikeSensitivity,
+                            hit[1].x-hit[0].x, hit[1].z-hit[0].z, bikeDeadzoneCompensation)) {
             in.stick[0][0]=steer;
         }
         if(driver && gx_drive_trace::recorder.active()){
             auto& d=traceInput;
+            d.bikeAim=aiming;
+            d.compensation=bikeDeadzoneCompensation;
+            d.retainMask=unsigned(keep[0]) | (unsigned(keep[1])<<1);
+            for(unsigned h=0;h<2;++h)d.heightFromHead[h]=hudGrip[h].y-head.y;
             d.mode=2;d.vehicle=vehicle;d.held=heldMask;d.tracked=unsigned(tracked[0])|(unsigned(tracked[1])<<1);
             d.fit=riderFit.valid();d.markerAge=markerTick && now>=markerTick ? int(now-markerTick) : -1;
             if(d.tracked==3){d.spanX=right[0]-left[0];d.spanZ=right[2]-left[2];}
@@ -1382,6 +1427,8 @@ struct Session {
         }
         if(nextBike!=bikeChord){bikeWeapon={};bikeWeapon.waitForGrip=true;if(gripVehicle)requireCarRelease();}
         bikeChord=nextBike;carChord=nextCar;
+        extraScopeStabilization=.01*gx_bike_settings::read(gx_bike_settings::scopeStabilization);
+        bikeDeadzoneCompensation=gx_bike_settings::read(gx_bike_settings::deadzoneCompensation);
         bikeSensitivity=gx_bike_settings::read(gx_bike_settings::sensitivity);
         bikeAlignView=gx_bike_settings::read(gx_bike_settings::alignView)!=0;
         bikeBodyFit=gx_bike_settings::riderPoseMode()!=0;
@@ -1693,6 +1740,10 @@ struct Session {
         const bool focused=running && anchored && state==XR_SESSION_STATE_FOCUSED;
         pedContact.buttons(out,focused && !panel && !overlayState.visible && !cheekyMenuOpen && !seatSeated.load(),hapticNow);
         const bool motionControls=focused && (actions.psvr2 || actions.questTouch());
+        const bool validWheelInput=motionControls && out.head_valid && (out.active_hands & actions.gripActive & 2) &&
+            !panel && !cheekyMenuOpen && !(overlayState.visible && overlayState.version!=2);
+        weaponWheelInput.store(validWheelInput ? (hapticNow<<4) | 1u | (out.grip[1]>=.25f ? 2u : 0u) |
+            ((out.buttons & (GX_B|GX_Y|GX_MENU)) ? 4u : 0u) | ((carControls.aiming() || bikeWeapon.equipped) ? 8u : 0u) : 0);
         const bool cameraInput=missionCamera.route(out,motionControls && !panel && !overlayState.visible &&
             !cheekyMenuOpen && !actions.remap.shiftLatch,actions.triggerActive,actions.stickActive,hapticNow);
         auto wheelOpen=characterWheelOpened.load();
@@ -1893,7 +1944,7 @@ struct Session {
             if((driver && (actions.triggerActive&2)) || (foot && actions.triggerActive)){
                 // 64 is haptics-only when just one on-foot trigger is tracked.
                 // The firing guard still needs its original two-controller sample.
-                fire=(foot && actions.triggerActive!=3 ? 64u : 4u) | (driver ? 8 : 0) | (driver && weapon.equipped ? 16 : 0)
+                fire=(foot && actions.triggerActive!=3 ? 64u : 4u) | (driver ? 8 : 0) | (driver && weapon.equipped && !driverSelecting ? 16 : 0)
                      | (driver && (weapon.guarding() || (exitTriggers&2)) ? 32 : 0);
                 for(unsigned h=0;h<2;++h){
                     const float threshold=(fireTriggers&(1u<<h)) ? .20f : .55f;
@@ -2097,17 +2148,18 @@ struct Session {
     int64_t lastScopeTime=0,scopeGripSample=0;
     unsigned scopeHandMask=0,scopeGripMask=0,scopeGripFrames=0,scopeAimFrames=0;
     bool nativeScope=false;
-    double scopeZoom=0,scopeStickZoom=0;
+    double scopeZoom=0,scopeStickZoom=0,extraScopeStabilization=0,scopePeakZoom=0;
     float scopeStickY=0;
     void clear_scope_tracking(){
         scopeLine={};scopeSupport=-1;scopeHands[0]={};scopeHands[1]={};scopeHandMask=scopeGripMask=0;
-        lastScopeFrame=0;lastScopeTime=scopeGripSample=0;scopeZoom=scopeStickZoom=0;nativeScope=false;
+        lastScopeFrame=0;lastScopeTime=scopeGripSample=0;scopeZoom=scopeStickZoom=scopePeakZoom=0;nativeScope=false;
         scopeGripFrames=scopeAimFrames=0;
     }
     void note_scope_frame(bool native,unsigned mask,double opticFov,int64_t time){
         if(mask==0){
             if(scopeHandMask)log("SCOPE_STEADY grip_frames="+std::to_string(scopeGripFrames)+
-                                 " aim_frames="+std::to_string(scopeAimFrames));
+                                 " aim_frames="+std::to_string(scopeAimFrames)+" peak_zoom="+std::to_string(scopePeakZoom)+
+                                 " extra_pct="+std::to_string(int(std::lround(100*extraScopeStabilization))));
             clear_scope_tracking();return;
         }
         double dt=double(time-lastScopeTime)*1e-9;
@@ -2125,6 +2177,7 @@ struct Session {
             if(sample && GetTickCount64()-(sample>>16)<=150)
                 scopeZoom=std::max(scopeZoom,gx_scope_steady::fovStrength((sample&65535)*.01));
         }else scopeZoom=gx_scope_steady::fovStrength(opticFov);
+        scopePeakZoom=std::max(scopePeakZoom,scopeZoom);
         scopeHandMask=mask;nativeScope=native;lastScopeFrame=frame;lastScopeTime=time;
     }
     bool scope_tracking(const GxFrame& f) const{
@@ -2139,7 +2192,7 @@ struct Session {
         const double pairMotion=nativeScope && scopeGripMask==3 ?
             std::max(scopeHands[0].nativeMotion(grip[0]),scopeHands[1].nativeMotion(grip[1])) : -1.;
         for(unsigned h=0;h<2;++h){
-            if(scopeGripMask&(1u<<h))scopeHands[h].sample(grip[h],f.display_time,scopeZoom,nativeScope,pairMotion);
+            if(scopeGripMask&(1u<<h))scopeHands[h].sample(grip[h],f.display_time,scopeZoom,nativeScope,pairMotion,extraScopeStabilization);
             else scopeHands[h]={};
             scopeOutput[h]=scopeHands[h].steady;
         }
@@ -2281,7 +2334,7 @@ struct Session {
         select_driveby(0);
         sprintForward=false;footSprintSample=0;jumpReady=false;footJumpRequest=0;
         resultReady=0;resultPress=0;missionCamera.reset();cabinet.publish(0,0,0,nullptr,0);
-        characterWheel={};characterWheelOpened=0;characterWheelSample=0;
+        weaponWheelInput=0;characterWheel={};characterWheelOpened=0;characterWheelSample=0;
         props={};
         stealthFlick={};nativeFootHeading=false;stealthOnFoot=false;stealthRequest=0;nativeDuckBlockedUntil=0;lastStealthL3=false;
         bikeAimVehicle=0;bikePhoneVehicle=0;bikeHostHandset=0;bikePhoneReport=0;bikePhoneRelease=false;

@@ -72,6 +72,11 @@ class Psvr2Settings {
         return true;
     }
 public:
+    static bool scopeSlider(Transport& m) {
+        static int value=gx_bike_settings::read(gx_bike_settings::scopeStabilization);
+        return slider(m,"High-Zoom Scope Stabilization","%","Adds smoothing to fine hand movements near maximum zoom. 0% keeps the original feel.",
+                      gx_bike_settings::scopeStabilization,value);
+    }
     static void testPicture(Transport& m) {
         const auto bridge=GetModuleHandleW(L"gtavxr_native_openxr.dll");
         using Request=int (__cdecl*)(int);
@@ -112,6 +117,7 @@ private:
     int seat_=-1, grip_=-1, bars_=-1;
     int bikeWeapon_=gx_bike_settings::read(gx_bike_settings::bikeWeaponChord);
     int carWeapon_=gx_bike_settings::read(gx_bike_settings::carWeaponChord);
+    int compensation_=gx_bike_settings::read(gx_bike_settings::deadzoneCompensation);
     int sensitivity_=gx_bike_settings::read(gx_bike_settings::sensitivity);
     int viewHeight_=gx_bike_settings::read(gx_bike_settings::viewHeight);
     int viewForward_=gx_bike_settings::read(gx_bike_settings::viewForward);
@@ -149,6 +155,8 @@ public:
         ok=mode(m,"PSVR2 Handlebar Steering",L"gtavxr_bike_steer.txt","Grip both handlebars to steer. Requires the PSVR2 crouch script.",bars_) && ok;
         ok=slider(m,"Bike Steering Sensitivity","%","Higher values need less arm travel. At 100%, move each hand 5 cm in opposite directions for maximum steering.",
                   gx_bike_settings::sensitivity,sensitivity_) && ok;
+        ok=slider(m,"Bike Steering Deadzone Compensation","%","Raise this if small handlebar turns feel unresponsive. 0% keeps the original response. Try 50% first.",
+                  gx_bike_settings::deadzoneCompensation,compensation_) && ok;
         if (choice(m,"Rider Pose",pose_ ? "Auto Fit" : "GTA Animation","Auto Fit uses your seated headset position, the saddle and both handlebars to pose the rider.")) {
             if (gx_bike_settings::write(gx_bike_settings::riderPose,!pose_)) pose_=!pose_;
             else ok=false;

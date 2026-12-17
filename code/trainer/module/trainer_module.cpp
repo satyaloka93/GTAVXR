@@ -416,6 +416,7 @@ static bool settingsPage(void*,Transport&m){
  m.add("Graphics",ActionRow,"",GraphicsSettingsPage,0,Psvr2Setting);
  m.add("Bike & Vehicle Settings",ActionRow,"",BikeSettingsPage,0,Psvr2Setting);
  m.add("Grenade Throw Mode",ActionRow,"",ThrowSettingsPage,0,Psvr2Setting);
+ if(!Psvr2Settings::scopeSlider(m))showActionMessage("Could not save scope stabilization.");
  static int bodyRelative=gx_bike_settings::read(gx_bike_settings::bodyHeading);
  if(m.add("Body-relative on foot",ChoiceRow,bodyRelative ? "On" : "Off",-1,0,Psvr2Setting) &&
     (m.event()==Accept || m.event()==Left || m.event()==Right)){

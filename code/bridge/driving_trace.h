@@ -24,6 +24,9 @@ struct Input {
     double x=0,y=0,grip[2]{},trigger[2]{},distance[2]{-1,-1},angle[2]{},clock[2]{};
     double difference=0,target=0,command=0,pad=0,travel=0,spanX=0,spanZ=0;
     unsigned width=0,height=0;
+    double heightFromHead[2]{};
+    int compensation=0;
+    unsigned retainMask=0; bool bikeAim=false;
     bool enabled=false,toggle=false,settled=false,paired=false,direct=false,fit=false,phone=false,menu=false;
 };
 struct Frame {
@@ -111,7 +114,7 @@ public:
             auto& b=buffer[read];
             if(b.size || done){
                 if(!wrote){out.str("");out.clear();out.imbue(std::locale::classic());}
-                if(!wrote)out<<"ms,pair,frame_ms,xr_period_hz,pairs_per_s,mark,menu,headset,runtime,profiles,controller,input_seq,input_age_ms,control_vehicle,route,held,tracked,grip_L,grip_R,range_L_m,range_R_m,angle_L_rad,angle_R_rad,clock_L_rad,clock_R_rad,paired,direct,travel_deg,bar_delta_m,bar_target,bar_settled,bike_pct,marker_age_ms,bars_enabled,grip_toggle,rider_fit,phone,stick_x,stick_y,LT,RT,command,pad_x,pair_dx_m,pair_dz_m,eye_width,eye_height,game_age_ms,vehicle,model,type,role,speed_mps,steering_scale,steering_deg,lock_deg,rpm,gear,steer_input,throttle,brake,flag\n";
+                if(!wrote)out<<"ms,pair,frame_ms,xr_period_hz,pairs_per_s,mark,menu,headset,runtime,profiles,controller,input_seq,input_age_ms,control_vehicle,route,held,tracked,grip_L,grip_R,range_L_m,range_R_m,angle_L_rad,angle_R_rad,clock_L_rad,clock_R_rad,paired,direct,travel_deg,bar_delta_m,bar_target,bar_settled,bike_pct,marker_age_ms,bars_enabled,grip_toggle,rider_fit,phone,stick_x,stick_y,LT,RT,command,pad_x,pair_dx_m,pair_dz_m,eye_width,eye_height,game_age_ms,vehicle,model,type,role,speed_mps,steering_scale,steering_deg,lock_deg,rpm,gear,steer_input,throttle,brake,flag,bike_aim,retain_zone_mask,hand_minus_head_y_L_m,hand_minus_head_y_R_m,bike_deadzone_comp_pct\n";
                 out<<std::fixed<<std::setprecision(4);
                 for(unsigned i=0;i<b.size;++i){
                     const auto& f=b.rows[i];const auto& a=f.input;
@@ -140,7 +143,7 @@ public:
                     if(a.mode==2 && a.held==3 && !a.settled)out<<"settling ";
                     if(a.mode==2 && a.settled && std::abs(a.target-a.command)>.20)out<<"bar_filter ";
                     if(a.mode==1 && a.held && !a.direct)out<<"pad_path ";
-                    out<<'\n';
+                    out<<','<<a.bikeAim<<','<<a.retainMask<<','<<a.heightFromHead[0]<<','<<a.heightFromHead[1]<<','<<a.compensation<<'\n';
                 }
                 if(done)out<<"# "<<(stop?"partial":"complete")<<" pairs="<<total<<" driving_pairs="<<driving
                     <<" over_1.5_periods="<<hitches<<" worst_ms="<<worst<<" queue_drops="<<missed<<" marks="<<marks<<'\n';

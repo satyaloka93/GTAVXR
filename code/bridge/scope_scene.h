@@ -42,7 +42,8 @@ class State {
     Sight pending{},visible{};
     uint64_t token{},last{};
     unsigned current{};
-    Axis filtered{},velocity{};
+    Axis filtered{},velocity{},displayAxis{};
+    double extra=0.;
     bool scoped=false;
     double strength=0;
     uint64_t acquired=0;
@@ -64,7 +65,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         pending=weapon && normalize(a) ? Sight{weapon,a,time} : Sight{};
     }
-    void present(bool world,bool panel,uint64_t time,double zoom){
+    void present(bool world,bool panel,uint64_t time,double zoom,double extraAtZoom=0.){
         std::lock_guard<std::mutex> lock(mutex);
         if(!world && !panel){clear();return;}
         if(world){
@@ -74,6 +75,7 @@ public:
         }
         scoped=panel;
         strength=std::clamp(zoom,0.,1.);
+        extra=std::clamp(extraAtZoom,0.,1.);
     }
     Axis direction(unsigned weapon,uint64_t object,Axis raw,uint64_t time){
         if(!normalize(raw))return raw;
@@ -95,7 +97,7 @@ public:
                 }
             }
         }else if(adjusted){
-            if(!applied)return entry;
+            if(!applied){displayAxis=entry;return entry;}
             // Game-world hand positions are quantized. A gain that snaps to
             // 1 at small angular errors turns those steps into image jumps.
             // Track the trend through steady pans and damp only the residual.
@@ -135,7 +137,18 @@ public:
                 normalize(filtered);
             }
         }
-        return filtered;
+        // Smooth quantization introduced by the game after the controller solve.
+        // Bound additional reticle displacement to 0.046 degrees at maximum.
+        if(start || !scoped || !extra || elapsed>100 || dot(displayAxis,filtered)<.9998){
+            displayAxis=filtered;
+        }else{
+            const Axis gap{displayAxis.x-filtered.x,displayAxis.y-filtered.y,displayAxis.z-filtered.z};
+            const double distance=std::sqrt(dot(gap,gap));
+            const double keep=std::min(std::exp(-double(elapsed)/(70.*extra)),.0008*extra/std::max(distance,1.e-12));
+            displayAxis={filtered.x+keep*gap.x,filtered.y+keep*gap.y,filtered.z+keep*gap.z};
+            normalize(displayAxis);
+        }
+        return displayAxis;
     }
     bool aligned(){
         std::lock_guard<std::mutex> lock(mutex);
