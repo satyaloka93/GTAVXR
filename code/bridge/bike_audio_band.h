@@ -44,6 +44,7 @@ class StereoBass {
     float highPassMean[2]{}, low1[2]{}, low2[2]{}, samples[2][size]{};
     int cursor=0, filled=0, phase=0;
 public:
+    BassFrame lowBand{};
     StereoBass(){
         constexpr double tau=6.283185307179586;
         for(int i=0;i<size;++i)window[i]=float(.5-.5*std::cos(tau*i/(size-1)));
@@ -63,14 +64,19 @@ public:
         if(filled<size)++filled;
         if(filled<size || cursor%(size/2))return false;
         for(int h=0;h<2;++h){
-            float weighted[size],best=0;int peak=0;
+            float weighted[size],best=0,low=0,moment=0;int peak=0;
             for(int i=0;i<size;++i)weighted[i]=samples[h][(cursor+i)%size]*window[i];
             for(int b=0;b<bins;++b){
                 float x=0,y=0;
                 for(float sample:weighted){float next=sample+coefficient[b]*x-y;y=x;x=next;}
                 float power=x*x+y*y-coefficient[b]*x*y;
+                if(b<=11 && power>0){low+=power;moment+=power*(32+6*b);}
                 if(power>best){best=power;peak=b;}
             }
+            // Independent 32-98 Hz energy and centroid, before road gain or
+            // clipping. Correct overlap by bin spacing / Hann noise bandwidth.
+            constexpr float weight=6.f*(size-1)/(1.5f*2100.f);
+            lowBand.side[h]={std::sqrt(low*weight)*(4.f/(size-1)),low>0 ? moment/low : 0.f};
             float level=std::sqrt(best)*(4.f/(size-1));
             float amplitude=std::clamp((level-.002f)*4.f,0.f,.85f);
             frame.side[h]={amplitude,amplitude>0 ? float(32+6*peak) : 0.f};

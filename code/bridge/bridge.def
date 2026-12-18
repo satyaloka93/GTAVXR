@@ -116,3 +116,7 @@ EXPORTS
     GtavxrHudTiming1 @115
     GtavxrPlanningBoard1 @116
     GtavxrWheelSelectionInput1 @117
+    GtavxrStereoThunder1 @118
+    GtavxrDrivingEngine4 @119
+    GtavxrRainExposure1 @120
+    GtavxrWeatherOptions1 @121

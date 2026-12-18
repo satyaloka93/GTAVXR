@@ -4,6 +4,9 @@
 #include "reset.h"
 #include "menu_transport.h"
 #include "weather_catalogue.h"
+#ifdef GTAVXR_PSVR2_TRAINER
+#include "cloud_view_105.h"
+#endif
 #include <math.h>
 #include <float.h>
 #include <string.h>
@@ -53,9 +56,30 @@ public:
  }
  void permit(bool enabled){permitted_=enabled;}
  bool query(uint64_t operation,const uint64_t*args,unsigned count,uint64_t&value){
-  if(!permitted_||!host_.invoke)return false;uint64_t result[3]={};
+  if(!permitted_||!host_.invoke)return false;
+#ifdef GTAVXR_PSVR2_TRAINER
+  // Cover both menu actions and restoration through ResetLedger. On an
+  // unknown layout reject manual cloud writes before changing the selection.
+  if(operation==SourceHostWriteWeather+WeatherScriptCloud && !installCloudViewGuard105())return false;
+#endif
+  uint64_t result[3]={};
   if(host_.invoke(host_.user,operation,args,count,result)!=Success)return false;value=result[0]&UINT64_C(0xffffffff);return true;
  }
+#ifdef GTAVXR_PSVR2_TRAINER
+ // Rain and thunder are different host presets. Resolve names rather than assuming IDs.
+ int precipitation(){
+  int current=-1;
+  if(!value(WeatherCurrentType,current)||current<0)return 0;
+  for(unsigned i=0;i<WeatherCatalogueCount;++i){
+   const char* name=WeatherCatalogue[i].internal;
+   const bool thunder=!strcmp(name,"Thunder");
+   if(!thunder && strcmp(name,"Rain") && strcmp(name,"RAIN_HALLOWEEN"))continue;
+   if(weatherIndices_[i]==-2)weatherIndices_[i]=resolve(SourceHostResolveWeather,name);
+   if(current==weatherIndices_[i])return thunder ? 2 : 1;
+  }
+  return 0;
+ }
+#endif
  bool page(Transport&m,int cloudsPage){
   m.setTitle("Weather");bool ok=true;
   if(m.add("Reset Weather",ActionRow,"")&&m.event()==Accept)ok=change(WeatherTypeOverride,bits(-1))&&ok;

@@ -10,11 +10,13 @@ Play GTA V Legacy Story Mode in VR with native stereoscopic rendering, six-degre
 
 ## PSVR2 fork for GTAVXR 1.0.5
 
-**[Get PSVR2.11 for Sense and Quest Touch](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.11)** · [Install, upgrade and restore](docs/releases/PSVR2.11.md) · [Story Mode tracker](docs/STORY_MODE.md)
+**[Get PSVR2.12 for Sense and Quest Touch](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.12)** · [Install, upgrade and restore](docs/releases/PSVR2.12.md) · [Story Mode tracker](docs/STORY_MODE.md)
+
+PSVR2.12 adds [VisualV Extended VR](tools/psvr2-release/VisualV.md), stereo thunder, optional Sense rain taps and vehicle landings. [Changes and installation](docs/releases/PSVR2.12.md)
 
 PSVR2.11 updates bike steering, rider fit, weapon selection, sniper scope stabilization and the original railgun reload. [Changes and known issues](docs/releases/PSVR2.11.md)
 
-PSVR2.9 adds mission camera, passenger and character transition improvements, driving diagnostics and [VisualV original textures](tools/psvr2-release/VisualV.md). Use **Mods → Add mod** with the modified Original ZIP or the main VisualV 1.0.630 OIV. The full package also includes guided VisualV and [MVGA setup](tools/psvr2-release/MVGA-README.md). Enable one graphics pack per profile.
+PSVR2.9 adds mission camera, passenger and character transition improvements, driving diagnostics and [VisualV original textures](tools/psvr2-release/VisualV.md). Use **Mods → Add mod** with the modified Extended ZIP or the main VisualV 1.0.630 OIV. The full package also includes guided VisualV and [MVGA setup](tools/psvr2-release/MVGA-README.md). Enable one graphics pack per profile.
 
 PSVR2.8 adds body-relative walking and standing turns, compact weapon poses, manual reload feedback, optional Sense trigger effects, and an automatic installer. [Changes and setup](docs/releases/PSVR2.8.md)
 

@@ -58,6 +58,10 @@
 #include "../vr/platform/windows/hands/model_calibration_win.h"
 #include "bike_view.h"
 #include "bike_audio.h"
+#include "storm_haptics.h"
+#include "stereo_haptics.h"
+#include "rain_haptics.h"
+#include "vehicle_landing.h"
 #include "car_wheel.h"
 #include "bike_bars.h" // PSVR2 build: handlebar steering
 #include "haptic_owner_gate.h"
@@ -444,7 +448,8 @@ struct DrivingMotor {
     int vehicle=0;
     uint64_t tick=0,lastRadio=0;
     bool radio=false;
-    float rpm=0,throttle=0;
+    float rpm=0,throttle=0,velocityZ=0;
+    int inAir=-1;
     unsigned gear=0;
 };
 inline std::mutex motorMutex;
@@ -532,6 +537,11 @@ struct Session {
     std::string traceSystem,traceRuntime;
     gx_prop::Hands props;
     gx_bike::BikeAudio bikeAudio;
+    gx_storm::Rumble thunder;
+    gx_storm::Rain rain;
+    uint64_t rainReport=0;
+    gx_bike::Landing landing;
+    uint64_t thunderReport=0;
     gx_sense::Client senseBridge;
     explicit Session(const wchar_t* senseChannel=gx_sense::mappingName):senseBridge(senseChannel) {}
     bool bikeHapticActive=false;
@@ -1914,9 +1924,31 @@ struct Session {
         const bool freshRumble=!bikeHaptics && rumbleTick && hapticNow-rumbleTick<=200;
         spatialOwnerGate.input(hapticNow,freshRumble?nativeRumble.heavy:0,freshRumble?nativeRumble.light:0);
         bool accepted=true;
+        const unsigned weather=gx_storm::current(hapticNow);
+        const bool quietStorm=(weather&gx_storm::MuteThunder)!=0;
+        const bool stormWeather=(weather&(gx_storm::Thunder|gx_storm::MuteThunder))!=0;
+        const bool storm=stormWeather && !quietStorm && focused && out.head_valid && out.active_hands &&
+            !panel && !overlayState.visible && !cheekyMenuOpen;
+        const bool footStorm=storm && !bikeHaptics && !seatSeated.load();
+        auto shapeThunder=[&](const gx_bike::AudioReading& mix,unsigned hands,float gain){
+            if(mix.status!=S_OK || !mix.tick || hapticNow>mix.tick+125){thunder.reset();return;}
+            if(thunder.sample(hapticNow,bikeHaptics,mix.lowBand,hands,gain) && hapticNow>=thunderReport){
+                thunderReport=hapticNow+1500;
+                log(std::string("STEREO_THUNDER route=")+(bikeHaptics ? "vehicle_" : "foot_")+(senseBridge.active ? "sense" : "xr")+
+                    " hands="+std::to_string(hands)+" bass="+std::to_string(mix.lowBand.side[0].amplitude)+","+std::to_string(mix.lowBand.side[1].amplitude)+
+                    " left="+std::to_string(thunder.output.side[0].amplitude)+" right="+std::to_string(thunder.output.side[1].amplitude));
+            }
+        };
         if(!bikeHaptics){
-            bool mute=striking!=0 || hapticNow<impactMuteUntil;
-            accepted=actions.native_rumble(mute?0.f:spatialOwnerGate.issuedHeavy,mute?0.f:spatialOwnerGate.issuedLight);
+            const bool mute=striking!=0 || hapticNow<impactMuteUntil;
+            if(weather && hapticNow>=nextWeaponGain){weaponGain=gx_bike::hapticGain(false);nextWeaponGain=hapticNow+1000;}
+            if(footStorm && !mute && hapticNow>=muteShotMotorsUntil)
+                shapeThunder(bikeAudio.read(),out.active_hands,weaponGain);
+            else thunder.reset();
+            // Unlabelled gamepad packets include repeated storm pulses even
+            // between rolls. Never replay those in an audio gap or while muted.
+            if(stormWeather)accepted=gx_haptic::stereo(actions,senseBridge,thunder.output,out.active_hands);
+            else accepted=actions.native_rumble(mute?0.f:spatialOwnerGate.issuedHeavy,mute?0.f:spatialOwnerGate.issuedLight);
         }
         const bool tracing=gx_drive_trace::recorder.active();
         if(tracing){
@@ -1980,33 +2012,44 @@ struct Session {
         if(bikeHaptics)source=current_motor();
         const bool fresh=source.vehicle && source.vehicle==(car.vehicle ? car.vehicle : gripVehicle) && hapticNow<=source.tick+160;
         const bool feedback=engineOn && drivingGrips && running && state==XR_SESSION_STATE_FOCUSED && !panel && !cheekyMenuOpen;
-        const auto mode=gx_bike::drivingSource(feedback && fresh,source.radio,hapticNow>source.lastRadio+500);
-        bikeAudio.enable(mode==gx_bike::DrivingSource::Stereo);
+        const unsigned contact=bikeHaptics && focused && fresh && !panel && !cheekyMenuOpen ?
+            drivingGrips&out.active_hands : 0;
+        const bool touchdown=landing.update(source.vehicle,source.tick,source.inAir,source.velocityZ,contact,hapticNow);
+        if(touchdown){
+            log("VEHICLE_LANDING vehicle="+std::to_string(source.vehicle)+" drop_mps="+std::to_string(landing.drop)+
+                " hands="+std::to_string(landing.held)+" intensity="+std::to_string(landing.strength));
+        }
+        const auto mode=gx_bike::drivingSource(feedback && fresh,source.radio || quietStorm,hapticNow>source.lastRadio+500);
+        bikeAudio.enable(footStorm || mode==gx_bike::DrivingSource::Stereo,footStorm);
         if(bikeHaptics){
             auto audio=bikeAudio.read();
-            if((senseBridge.active || mode==gx_bike::DrivingSource::Revs) && hapticNow>=nextHapticGain){
+            if(hapticNow>=nextHapticGain){
                 drivingGain=gx_bike::hapticGain();nextHapticGain=hapticNow+1000;
             }
-            audio.frame=gx_bike::drivingFrame(mode,audio.frame,source.rpm,source.throttle,drivingGain,drivingGrips);
+            if(storm && !landing.airborne() && mode==gx_bike::DrivingSource::Stereo){
+                shapeThunder(audio,contact,drivingGain);
+                thunder.mixRoad(audio.frame);
+            }else thunder.reset();
+            const unsigned motorHands=drivingGain>0 && (feedback || landing.landed) ? contact : 0u;
+            audio.frame=gx_bike::drivingFrame(mode,audio.frame,source.rpm,source.throttle,drivingGain,motorHands);
+            landing.apply(audio.frame,hapticNow,drivingGain);
+            accepted=gx_haptic::stereo(actions,senseBridge,audio.frame,motorHands);
             if(senseBridge.active){
                 auto& msg=senseBridge.frame;
-                if(feedback && fresh && drivingGain>0){
-                    msg.vehicle=unsigned(source.vehicle);msg.gear=source.gear;
-                    msg.gripMask=drivingGrips&out.active_hands;
+                if(motorHands){
+                    msg.vehicle=unsigned(source.vehicle);msg.gear=landing.airborne() ? 0 : source.gear;
+                    msg.gripMask=motorHands;
                     msg.strength=unsigned(std::clamp(std::lround(drivingGain*6),1L,8L));
-                    for(unsigned h=0;h<2;++h){
-                        msg.level[h]=unsigned(std::lround(gx_haptic::bound(audio.frame.side[h].amplitude)*1000));
-                        msg.hz[h]=unsigned(std::clamp(audio.frame.side[h].hz,0.f,250.f));
-                    }
                 }
                 gx_sense::applyBrake(msg,car.vehicle || (gripVehicle && script_vehicle()==3),
                     drivingGrips,out.active_hands&actions.triggerActive,out.trigger[0],drivingGain);
-                // A continuous OpenXR road envelope expires on its own after handoff.
-                accepted=true;
-            }else accepted=actions.audio_rumble(audio.frame);
+                // Braking damps engine texture, but keep the touchdown through the left grip.
+                if(landing.landed && (landing.held&1u) && hapticNow<landing.landed+85 && drivingGain>0)
+                    msg.level[0]=unsigned(std::lround(gx_haptic::bound(audio.frame.side[0].amplitude)*1000));
+            }
             if(hapticNow-bikeHapticCheck>=5000){
                 bikeHapticCheck=hapticNow;
-                log(std::string(car.vehicle ? "CAR haptics held=" : "BIKE haptics held=")+std::to_string(drivingGrips)+" continuous_xr_calls="+
+                log(std::string(car.vehicle ? "CAR haptics held=" : "BIKE haptics held=")+std::to_string(drivingGrips)+" route="+(senseBridge.active ? "sense" : "xr")+" continuous_xr_calls="+
                     std::to_string(actions.continuousApplications-bikeContinuousStart)+" grip_pulses="+
                     std::to_string(actions.gripApplications-bikePulseStart)+" engine="+std::to_string(engineOn)+
                     " source="+(mode==gx_bike::DrivingSource::Stereo ? "stereo" : mode==gx_bike::DrivingSource::Revs ? "rpm" : "silent")+" audio_hr="+std::to_string(audio.status)+" left_hz/amp="+std::to_string(audio.frame.side[0].hz)+"/"+
@@ -2041,6 +2084,22 @@ struct Session {
                 log(line);throwLoggedOwned=owned;throwLogAt=hapticNow+1000;
             }
         }
+        const bool rainBike=bikeHaptics && !car.vehicle && gripVehicle && script_vehicle()==3;
+        const bool rainWanted=(weather&gx_storm::RainTaps) && senseBridge.active && out.head_valid &&
+            (rainBike || (!bikeHaptics && !seatSeated.load()));
+        if(rainWanted){
+            gx_storm::rainRequestedUntil.store(hapticNow+500);
+            const float depth=gx_storm::rainLevel(hapticNow,rainBike);
+            const bool clear=!striking && hapticNow>=impactMuteUntil && !thunder.active;
+            const unsigned wet=clear ? (rainBike ? (fresh && !landing.airborne() && !landing.landed ?
+                contact&senseBridge.frame.gripMask : 0u) : out.active_hands) : 0u;
+            if(rain.mix(senseBridge.frame,hapticNow,depth,wet,rainBike ? drivingGain : weaponGain) && hapticNow>=rainReport){
+                rainReport=hapticNow+5000;
+                log("SENSE_RAIN depth="+std::to_string(depth)+" bike="+std::to_string(rainBike)+
+                    " gain="+std::to_string(rainBike ? drivingGain : weaponGain)+
+                    " levels="+std::to_string(senseBridge.frame.level[0])+","+std::to_string(senseBridge.frame.level[1]));
+            }
+        }else rain={};
         senseBridge.finish();
         if(!accepted && !compact_logging && (frame<=5 || frame%120==0))
             log("NATIVE_HAPTIC_UNAVAILABLE frame="+std::to_string(frame));
@@ -2338,7 +2397,7 @@ struct Session {
         props={};
         stealthFlick={};nativeFootHeading=false;stealthOnFoot=false;stealthRequest=0;nativeDuckBlockedUntil=0;lastStealthL3=false;
         bikeAimVehicle=0;bikePhoneVehicle=0;bikeHostHandset=0;bikePhoneReport=0;bikePhoneRelease=false;
-        bikeAudio.close();engineRunningTick=0;
+        bikeAudio.close();thunder.reset();landing.clear();rain={};gx_storm::rainRequestedUntil=0;gx_storm::rainSample=0;engineRunningTick=0;
         set_bar_held(0,GetTickCount64());
         seatSettingsWatch.reset();
         { std::lock_guard<std::mutex> lock(seatMutex); ridingView={}; }

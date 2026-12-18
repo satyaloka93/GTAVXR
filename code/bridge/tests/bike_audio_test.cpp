@@ -1,4 +1,5 @@
 #include "../bike_audio.h"
+#include "../storm_haptics.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -112,6 +113,30 @@ int wmain(int argc,wchar_t** argv){
     check(std::abs(frame.side[0].hz-132)<4 && frame.side[1].amplitude==0,"rev or out-of-band rejection failed");
     feed(0,0,0,0);
     check(!frame.side[0].amplitude && !frame.side[1].amplitude,"silent audio produced a vibration");
+    gx_storm::Rumble thunder;
+    uint64_t t=1000;
+    auto roll=[&](float l,float r){
+        for(int i=0;i<13230;++i){
+            double phase=6.283185307179586*i/44100;
+            double upper=.38*std::sin(phase*154);
+            if(bass.push(int16_t(32767*(l*std::sin(phase*60)+upper)),int16_t(32767*r*std::sin(phase*74)),frame)){
+                t+=30;
+                thunder.sample(t,false,bass.lowBand,3,100.f/150);
+            }
+        }
+        return thunder.output;
+    };
+    auto quiet=roll(.025f,.025f);
+    auto loud=roll(.22f,.025f);
+    check(frame.side[0].hz>140 && std::abs(loud.side[0].hz-60)<6,"dominant upper tone hid roll");
+    auto pan=roll(.025f,.22f);
+    auto end=roll(0,0);
+    check(quiet.side[0].amplitude>0 && loud.side[0].amplitude>quiet.side[0].amplitude*3 &&
+        loud.side[0].amplitude>loud.side[1].amplitude*3 && pan.side[1].amplitude>pan.side[0].amplitude*3 &&
+        !end.side[0].amplitude && !end.side[1].amplitude,"stereo storm dynamic range, pan or silence");
+    std::printf("Roll at 100%%, quiet %.4f loud %.4f pan %.4f/%.4f end %.4f/%.4f\n",
+        quiet.side[0].amplitude,loud.side[0].amplitude,pan.side[0].amplitude,pan.side[1].amplitude,
+        end.side[0].amplitude,end.side[1].amplitude);
     gx_bike::BikeAudio audio;
     for(int mount=0;mount<2;++mount){
         audio.enable(true);

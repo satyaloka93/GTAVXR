@@ -6,17 +6,21 @@ GTAVXR runs on PSVR2 with the PC adapter through **SteamVR's OpenXR runtime**. I
 
 ## Switch between upstream 1.0.5 and the PSVR2 port
 
-1. Close GTA and Suite. [Download PSVR2.11](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.11) and run **GTAVXR-PSVR2.11-Setup.exe**. Choose **1** to install or upgrade or **4** to choose an existing launcher. The full ZIP also includes the BAT switcher and optional graphics installers.
-2. Open the verified launcher and use your existing profile. [Setup, VisualV, MVGA and troubleshooting](releases/PSVR2.11.md)
+1. Close GTA and Suite. [Download PSVR2.12](https://github.com/satyaloka93/GTAVXR/releases/tag/v1.0.5-psvr2.12) and run **GTAVXR-PSVR2.12-Setup.exe**. Choose **1** to install or upgrade or **4** to choose an existing launcher. The full ZIP also includes the BAT switcher and optional graphics installers.
+2. Open the verified launcher and use your existing profile. [Setup, VisualV, MVGA and troubleshooting](releases/PSVR2.12.md)
 3. To switch back, disable fork-specific profile mods, close GTA and Suite, then choose **2** in setup. Keep the verified upstream backup beside the launcher.
 
 The switcher updates one launcher. The port stages its bridge and trainer in a separate runtime folder in the Suite library. It stages the rider for the session and creates zero profile mod entries. Both modes share your ordinary profile, story saves and graphics preferences. If you installed an earlier development bridge or rider manually, restore your original 1.0.5 runtime and disable that rider for a stock comparison.
 
-The PSVR2.11 switcher can upgrade public PSVR2.1 through PSVR2.9 directly. You can also select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
+The PSVR2.12 switcher can upgrade public PSVR2.1 through PSVR2.11 directly. You can also select upstream first from the supported development launcher or a PSVR2 launcher without its backup. The switcher keeps the development EXE separately. To reconstruct the upstream backup it uses a verified local copy or downloads official 1.0.5 from LVL-VR. For offline use, supply `-UpstreamSource "D:\VR\upstream\GTAVXR.exe"`.
 
 If you see an error for `GTAVXR_SourceBaseline.exe` in the GTA V Legacy folder, close the switcher and open the properties of your usual GTAVXR shortcut. Use its **Target** ending in `GTAVXR.exe`. The standard target is `%LOCALAPPDATA%\Programs\GTAVXR\GTAVXR.exe`. PSVR2.7 may have remembered the mistaken path. Delete `launcher-path.local.txt` beside `Switch-GTAVXR.ps1` to clear that selection, or supply the correct target explicitly.
 
 For a custom location, pass the launcher explicitly, for example `Switch-GTAVXR.bat -Mode Port -Launcher "D:\VR\GTAVXR.exe"`. The other modes are `Upstream` and `Status`. When run without a path, the switcher checks the saved selection, the script folder, the usual installation and the desktop shortcut before prompting.
+
+## Haptics
+
+Start with **VR Settings → Haptics → 100%**. Vehicle Rumble controls engine, road, landings and adaptive braking. Weather Haptics controls thunder and rain. Turn off only PSVR2 Rain Taps to keep thunder. The optional Sense bridge adds rain and adaptive triggers. SteamVR users with PSVR2 Toolkit can start `optional/GTAVXR-Sense-Bridge.exe` before or during play. Quest and PSVR2 without a live bridge use OpenXR. OpenXR receives the same requested driving strength. Actual feel varies by hardware.
 
 **Optional CheekyFoveatedDLSS (eye-tracked foveated DLSS):**
 

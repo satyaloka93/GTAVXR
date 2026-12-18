@@ -69,6 +69,7 @@ function Read-Mode([string]$Path = $Launcher, [switch]$SkipUnrecognized) {
     }
     if ($hash -eq $release.upstream) { return 'Upstream' }
     if ($hash -eq $release.port) { return 'Port' }
+    if ($hash -eq '9A91AB4EF50ADBDA3242EDB9E62E1331E54F3AEC486B6155058E8A1C73AD1904') { return 'PSVR2.11' }
     if ($hash -eq '4C8EE2FAFDE7CA37A214690AC1160465C5FAAC266D5C9D234C9309CCBD6DDA28') { return 'PSVR2.10' }
     # Both published PSVR2.1 and PSVR2.2 packages produced the same launcher.
     if ($hash -eq 'EF65014ADF53DAE2ECD62364832D422654D5F03CF8F32BF944F392F2B1E04A09') { return 'PSVR2.1/.2' }

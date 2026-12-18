@@ -92,11 +92,12 @@ internal sealed class MvgaLibrary {
         return profile!=null && profile.mods!=null && profile.mods.Contains(Card);
     }
     public string Description(string id){
-        return "VisualV in this profile: "+(!Installed?"not imported":Enabled(id)?"enabled":"off");
+        var mod=library.Mod(Card);
+        return mod==null ? "VisualV has not been imported." : mod.name+"  |  "+(Enabled(id)?"Enabled":"Off");
     }
     void InstallVisual(Profile profile,string archive){
         var mod=library.Mod(Card);
-        if(mod==null){
+        if(mod==null || !String.IsNullOrWhiteSpace(archive)){
             if(!File.Exists(archive))throw new IOException(MvgaSetup.SelectFile);
             SafeFs.NoLinks(archive);
             // Use only the fork's graphics importer. Never fall through to other mod types.
@@ -107,13 +108,14 @@ internal sealed class MvgaLibrary {
                     if(stream.Length<22 || stream.Length>256L*1024*1024)throw new IOException(MvgaSetup.SelectFile);
                     using(var zip=new ZipArchive(stream,ZipArchiveMode.Read,true)){
                         var manifest=zip.GetEntry("gtavxr-native-graphics.json");
-                        if(manifest==null || manifest.Length>1024*1024 || zip.Entries.Count!=32 ||
+                        if(manifest==null || manifest.Length>1024*1024 || (zip.Entries.Count!=32 && zip.Entries.Count!=56) ||
                            zip.Entries.Count(e=>e.FullName==manifest.FullName)!=1)throw new IOException(MvgaSetup.SelectFile);
                         using(var reader=new StreamReader(manifest.Open())){
                             var pack=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string,object>>(reader.ReadToEnd());
                             if(pack==null || !pack.ContainsKey("schema") || !pack.ContainsKey("id") ||
-                               (pack["schema"] as string)!="gtavxr-native-graphics-v2" || (pack["id"] as string)!=Card)
-                                throw new IOException("Choose the Original textures ZIP. Older hybrid packs can be imported separately through Suite.");
+                               (pack["schema"] as string)!=(zip.Entries.Count==56?"gtavxr-native-graphics-v3":"gtavxr-native-graphics-v2") ||
+                               (pack["id"] as string)!=Card)
+                                throw new IOException(MvgaSetup.SelectFile);
                         }
                     }
                 }else if(!archive.EndsWith(".oiv",StringComparison.OrdinalIgnoreCase))throw new IOException(MvgaSetup.SelectFile);
@@ -122,7 +124,7 @@ internal sealed class MvgaLibrary {
         }
         if(mod==null || mod.id!=Card || mod.kind!="visualv-native" || !mod.loadable || !mod.WorksWith(library.Version(Version)))
             throw new IOException("Expected VisualV 1.0.630. "+MvgaSetup.SelectFile);
-        // Verify the same 31 entries and supported runtime that Suite will check at launch.
+        // Verify the same 31 or 55 entries and supported runtime that Suite will check at launch.
         var verify=MvgaSetup.Engine.GetType("GtavxrSuite.Psvr2Release",true).GetMethod("SessionSwaps",BindingFlags.NonPublic|BindingFlags.Static);
         verify.Invoke(null,new object[]{library.Version(Version),new List<ModManifest>{mod},new Blobs(env),env});
         Idle(env);
@@ -178,7 +180,7 @@ internal sealed class MvgaLibrary {
                     throw new IOException("The game folder changed. Reopen setup.");
 #if VISUALV
                 InstallVisual(profile,archive);
-                return "VisualV Original textures enabled for "+profile.name+". Open GTAVXR and play this profile.";
+                return library.Mod(Card).name+" enabled for "+profile.name+". Open GTAVXR and play this profile.";
 #else
                 var mod=library.Mod(Card);
                 if(mod==null){

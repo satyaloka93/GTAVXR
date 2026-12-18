@@ -1,7 +1,7 @@
 # The installed version manifest and matching base files are read only. Use a fresh isolated profile.
 param([Parameter(Mandatory)][string]$Setup,[Parameter(Mandatory)][string]$Launcher,
       [Parameter(Mandatory)][string]$SourceLibrary,[Parameter(Mandatory)][string]$Zip,
-      [Parameter(Mandatory)][string]$Fresh)
+      [Parameter(Mandatory)][string]$Fresh,[string]$PreviousZip,[ValidateSet(31,55)][int]$Expected=55)
 $ErrorActionPreference='Stop'
 if(Test-Path -LiteralPath $Fresh){throw 'Select a new test folder'}
 $target=Join-Path $Fresh 'Moved Suite [test]'
@@ -43,10 +43,17 @@ Test-Command @('--install','--zip',$bad) $true
 Test-Command @('--install','--zip',$Zip,'--profile','absent') $true
 Verify-Selection 'existing,mvga-2-65-vr,visualv-1-630-vr'
 if(Test-Path -LiteralPath $card){throw 'Imported unsupported archive'}
+if($PreviousZip){
+    Test-Command @('--install','--zip',$PreviousZip)
+    if((Get-Content -Raw -LiteralPath $card|ConvertFrom-Json).files.Count -ne 31){throw 'Expected original card'}
+    $before=(Get-FileHash -LiteralPath $card).Hash
+    Test-Command @('--install','--zip',$bad) $true
+    if((Get-FileHash -LiteralPath $card).Hash -ne $before){throw 'Rejected upgrade changed card'}
+}
 Test-Command @('--install','--zip',$Zip)
 Verify-Selection 'existing,visualv-1-630-original'
 $files=(Get-Content -Raw -LiteralPath $card|ConvertFrom-Json).files
-if($files.Count -ne 31){throw 'Incomplete import'}
+if($files.Count -ne $Expected){throw 'Incomplete import'}
 foreach($f in $files){
     $file="$target\blobs\"+$f.sha256.Substring(0,2)+'\'+$f.sha256
     if((Get-FileHash -LiteralPath $file).Hash -ne $f.sha256){throw "Bad stored file $($f.path)"}
@@ -57,4 +64,5 @@ Test-Command @('--restore')
 Verify-Selection 'existing'
 Test-Command @('--install')
 Verify-Selection 'existing,visualv-1-630-original'
-Write-Output "PASS $Zip, 31 files verified, repeat, disable, re-enable, other profile unchanged"
+if((Get-Content -Raw -LiteralPath $card|ConvertFrom-Json).files.Count -ne $Expected){throw 'Re-enable changed pack'}
+Write-Output "PASS $Zip, $Expected files verified, repeat, disable, re-enable, other profile unchanged"

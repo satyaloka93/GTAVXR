@@ -1,5 +1,16 @@
 # GTAVXR changelog
 
+## 1.0.5-psvr2.12
+
+- **Stereo thunder** follows the bass in GTA’s left and right audio channels on foot and while driving. Quiet rolls fade, louder cracks build and the hands can feel different levels. GTA mixes multiple sounds together, so other bass can contribute. During thunderstorms the port suppresses generic gamepad rumble to avoid repeating pulses.
+- **Optional rain taps** use a connected PSVR2 Sense bridge on foot and on exposed, gripped handlebars. They respond to rain intensity and shelter. The strength slider now gives more range above 100%.
+- **Vehicle feedback** pauses road vibration in the air and adds an impact and softer rebound on landing. Engine, road and landing signals use gripped hands. Losing the bridge returns driving feedback to OpenXR at the same requested strength. A playing radio switches to RPM feedback to keep music out of the motors.
+- **One Haptics page** under **VR Settings → Haptics** holds strength, Vehicle Rumble, Weather Haptics and PSVR2 Rain Taps. Turn off Rain Taps to keep thunder alone. Turning off Weather Haptics disables both effects and uses RPM during storms.
+- **VisualV 1.0.630 (Extended VR)** expands support from 31 to 55 files, with cloud textures, skydome, lens flares, water, fire, lightning and additional timecycles. The importer fixes the fire settings header for Legacy. Trainer now handles a missing camera view when changing cloud types or using Reset.
+- **Installer updates** let you upgrade from PSVR2.11 and replace an existing VisualV Original textures card with Extended VR. Existing PSVR2.11 Sense Bridge users can keep the same executable.
+
+[Install, upgrade or restore upstream](docs/releases/PSVR2.12.md)
+
 ## 1.0.5-psvr2.11
 
 - **Motorcycles and bicycles.** One attached hand now steers the bars while the other can aim. With a weapon drawn, stick forward controls throttle. Release both bars to steer with the stick. Grip transitions establish a fresh neutral. Bike hand tracking near the bars and rider torso alignment while drawing on motorcycles have also been adjusted.

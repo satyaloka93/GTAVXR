@@ -3,6 +3,7 @@
 #include "bike_frame_timing.h"
 #include "cheeky_host.h"
 #include "session.h"
+#include "haptics_menu_105.h"
 #include "mission_lens.h"
 #include "story_origin.h"
 #include "eye_query.h"
@@ -80,6 +81,8 @@ int GX_CALL create(const GxConfig*c,void**out) noexcept {
         {const auto fixed=gx_exe::repair_export_directory();const auto&early=gx_exe::load_time_result();   // normally already done at load
          if(!early.empty()){p->write(early+" at=load");gx_exe::load_time_result().clear();}else if(!fixed.empty())p->write(fixed);}
         {const auto cheeky=gx_cheeky::start_once();if(!cheeky.empty())p->write(cheeky);}    // before the eye chain loads nvngx_dlss.dll
+        static const bool hapticMenu=gx_haptic_menu::install(gx_support105::locate()!=nullptr);
+        p->write(hapticMenu ? "HAPTICS_MENU native 5 rows" : "HAPTICS_MENU fallback weather rows");
         static const bool manualParts=gx_support105::adjustCompactAndReload();
         p->write(manualParts ? "Machine Pistol wrap aim, manual part pickup 7.5 cm" : "Stock compact aim and manual part pickup");
         static const bool levelScope=gx_scope_scene::install();
@@ -360,6 +363,18 @@ extern "C" int GX_CALL GtavxrWheelSelectionInput1() noexcept {
 extern "C" void GX_CALL GtavxrHudTiming1(int flags) noexcept {
     native_xr::StartupPacing::reportHud(unsigned(flags),GetTickCount64());
 }
+extern "C" int GX_CALL GtavxrWeatherOptions1() noexcept {
+    return gx_haptic_menu::options.load();
+}
+extern "C" void GX_CALL GtavxrStereoThunder1(int active) noexcept {
+    gx_storm::publish(GetTickCount64(),unsigned(active));
+}
+extern "C" int GX_CALL GtavxrRainExposure1(float level,int bike) noexcept {
+    const auto now=GetTickCount64();
+    const bool wanted=now<gx_storm::rainRequestedUntil.load();
+    if(level>=0)gx_storm::reportRain(now,wanted ? level : 0.f,bike);
+    return wanted ? 1 : 0;
+}
 extern "C" int GX_CALL GtavxrPerformanceOverlay1(int value) noexcept {
     try { return gx_graphics::configureOverlay(value); } catch(...) { return -1; }
 }
@@ -540,15 +555,21 @@ extern "C" int GX_CALL GtavxrBikeApproach1(int vehicle,float* xyz) noexcept {
     std::copy_n(barApproach.delta,6,xyz);
     return int(barApproach.mask&3);
 }
-extern "C" int GX_CALL GtavxrDrivingEngine2(int vehicle,int radio,float rpm,float throttle,int gear) noexcept {
+extern "C" int GX_CALL GtavxrDrivingEngine4(int vehicle,int radio,float rpm,float throttle,int gear,int inAir,float velocityZ) noexcept {
     using namespace native_xr;
     std::lock_guard<std::mutex> lock(motorMutex);
     auto tick=GetTickCount64();
     if(vehicle!=motor.vehicle)motor={};
     motor.vehicle=vehicle;motor.tick=tick;motor.radio=radio!=0;
+    motor.inAir=inAir;motor.velocityZ=velocityZ;
     if(motor.radio)motor.lastRadio=tick;
     motor.rpm=rpm;motor.throttle=throttle;motor.gear=unsigned(std::clamp(gear,0,20));
-    return senseGearRequested.load(std::memory_order_relaxed) ? 1 : 0;
+    // Bit 1 requests the radio-safe RPM path even with the station off.
+    return (senseGearRequested.load(std::memory_order_relaxed) ? 1 : 0) |
+           ((gx_storm::current(tick)&gx_storm::MuteThunder) ? 2 : 0);
+}
+extern "C" int GX_CALL GtavxrDrivingEngine2(int vehicle,int radio,float rpm,float throttle,int gear) noexcept {
+    return GtavxrDrivingEngine4(vehicle,radio,rpm,throttle,gear,-1,0);
 }
 extern "C" int GX_CALL GtavxrDrivingEngine3(int vehicle,int radio,float rpm,float throttle,int gear,int /*brake*/) noexcept {
     return GtavxrDrivingEngine2(vehicle,radio,rpm,throttle,gear);

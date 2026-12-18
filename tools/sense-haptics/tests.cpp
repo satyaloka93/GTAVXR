@@ -1,4 +1,7 @@
 #include "effects.h"
+#include "../../code/bridge/stereo_haptics.h"
+#include "../../code/bridge/storm_haptics.h"
+#include "../../code/bridge/rain_haptics.h"
 #include "../../code/bridge/sense_brake.h"
 #include <iostream>
 #include <stdexcept>
@@ -8,7 +11,46 @@ static void check(bool ok,const char* message){if(!ok)throw std::runtime_error(m
 static int energy(unsigned char (&data)[32]){
     int sum=0;for(auto b:data)sum+=std::abs(static_cast<int>(static_cast<int8_t>(b)));return sum;
 }
+static void rainReplay(){
+    gx_storm::reportRain(100,.75f,0);
+    check(gx_storm::rainLevel(140,false)>.74f && !gx_storm::rainLevel(140,true) &&
+          !gx_storm::rainLevel(560,false),"rain exposure expired or changed vehicle");
+    gx_storm::reportRain(600,0,0);
+    check(!gx_storm::rainLevel(601,false),"shelter left rain active");
+    for(int hz:{72,90,120}){
+        gx_storm::Rain rain,strong;
+        Effects fx;
+        unsigned wet[2]{},separate=0;
+        for(int i=0;i<hz*15;++i){
+            Frame f{};f.game=1;f.tick=1000+1000*i/hz;
+            auto high=f;
+            rain.mix(f,f.tick,.75f,3,100.f/150);
+            strong.mix(high,f.tick,.75f,3,200.f/150);
+            for(int iHand=0;iHand<2;++iHand)
+                check(std::abs(int(high.level[iHand])-2*int(f.level[iHand]))<=2 &&
+                    high.level[iHand]<=170 && f.level[iHand]<=85,"100/200 rain scaling");
+            fx.update(f,f.tick);
+            if(f.gripMask==1 || f.gripMask==2)++separate;
+            for(unsigned h=0;h<2;++h){
+                unsigned char data[32]{};
+                bool pcm=fx.pcm(h,f,f.tick,data);
+                if(pcm)++wet[h];
+                check(!fx.trigger(h,f,f.tick).mode && pcm==bool(f.level[h]) &&
+                    (!pcm || (energy(data)>0 && f.level[h]<=85)),"rain PCM/trigger separation");
+            }
+        }
+        check(wet[0]>20 && wet[1]>20 && wet[0]<unsigned(hz*3) && wet[1]<unsigned(hz*3) && separate>25,"rain duty or stereo");
+        Frame f{};f.vehicle=42;f.gripMask=1;f.hz[0]=72;f.level[0]=45;
+        for(int i=0;i<100;++i){
+            auto copy=f;rain.mix(copy,18000+i*10,1,3,1);
+            check(copy.gripMask==1 && !copy.level[1] && copy.hz[0]==72,"rain changed grip or engine pitch");
+        }
+        check(!rain.mix(f,19000,0,3,1) && !rain.mix(f,19010,1,0,1) && !rain.mix(f,19020,1,3,0),"rain bypassed mute");
+    }
+    std::puts("PASS rain exposure, PCM cadence, trigger isolation and vehicle hands");
+}
 int main()try {
+    rainReplay();
     auto name=L"Local\\GTAVXR.SenseTest."+std::to_wstring(GetCurrentProcessId());
     Client game(name.c_str());
     uint32_t now=1000;
@@ -21,6 +63,45 @@ int main()try {
     put(c->signature,version);
     game.begin(now,false);check(!game.active,"Quest or unfocused session used bridge");
     game.begin(now,true);check(game.active,"live bridge not discovered");
+    {
+        struct Xr {
+            gx_bike::BassFrame output{};
+            bool audio_rumble(const gx_bike::BassFrame& f){output=f;return true;}
+        } xr;
+        Effects renderer;
+        gx_storm::Rumble storm;
+        const gx_bike::BassFrame mix{{{.22f,57},{.025f,74}}};
+        for(unsigned i=0;i<10;++i){
+            now+=10;
+            game.begin(now,true);
+            storm.sample(now,false,mix,3,100.f/150);
+            gx_haptic::stereo(xr,game,storm.output,3);
+            game.finish();
+        }
+        Frame received{};
+        check(snapshot(*c,received) && !received.vehicle && received.gripMask==3 &&
+            !xr.output.side[0].amplitude && !xr.output.side[1].amplitude,"storm packet duplicated on XR");
+        renderer.update(received,now);
+        unsigned char left[32]{},right[32]{};
+        check(renderer.pcm(0,received,now,left) && renderer.pcm(1,received,now,right) &&
+            energy(left)>2*energy(right) && energy(right)>0,"storm PCM lost stereo dynamics");
+        check(!renderer.trigger(0,received,now).mode && !renderer.trigger(1,received,now).mode,
+            "weather activated adaptive triggers");
+        const gx_bike::BassFrame road{{{.491f,69},{.82f,118}}};
+        game.begin(now,true);
+        gx_haptic::stereo(xr,game,road,3);
+        game.finish();
+        check(snapshot(*c,received) && received.level[0]==491 && received.level[1]==820,"road quantization");
+        now+=leaseMs+1;
+        game.begin(now,true);
+        gx_haptic::stereo(xr,game,road,3);
+        check(!game.active && xr.output.side[0].amplitude==road.side[0].amplitude &&
+            xr.output.side[1].amplitude==road.side[1].amplitude,"heartbeat loss reduced XR driving feedback");
+        put(c->heartbeat,now);
+        game.begin(now,true);
+        check(game.active,"reconnect");
+        std::puts("PASS stereo thunder to PCM, trigger isolation and unscaled road fallback on heartbeat loss");
+    }
     auto& f=game.frame;f.vehicle=22;f.gripMask=2;f.gear=2;f.strength=6;f.hz[1]=82;f.level[1]=500;
     game.finish();Effects fx;Frame packet{};
     check(snapshot(*c,packet) && packet.server==323 && packet.vehicle==22,"vehicle transfer");

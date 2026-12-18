@@ -28,7 +28,8 @@ public:
 };
 }
 
-void BikeAudio::enable(bool active){
+void BikeAudio::enable(bool active,bool foot){
+    onFoot.store(foot,std::memory_order_relaxed);
     if(active==enabled.load())return;
     if(!worker.joinable()){
         if(!changed)changed=CreateEventW(nullptr,FALSE,FALSE,nullptr);
@@ -47,14 +48,14 @@ void BikeAudio::close(){
     if(stop){CloseHandle(stop);stop=nullptr;}
     publish({},S_FALSE);
 }
-void BikeAudio::publish(BassFrame frame,HRESULT status){
+void BikeAudio::publish(BassFrame frame,HRESULT status,BassFrame lowBand){
     std::lock_guard<std::mutex> lock(mutex);
-    reading={frame,GetTickCount64(),status};
+    reading={frame,lowBand,GetTickCount64(),status};
 }
 AudioReading BikeAudio::read(){
     std::lock_guard<std::mutex> lock(mutex);
     auto value=reading;
-    if(!enabled.load() || GetTickCount64()-value.tick>125)value.frame={};
+    if(!enabled.load() || GetTickCount64()-value.tick>125)value.frame=value.lowBand={};
     return value;
 }
 void BikeAudio::run(){
@@ -74,7 +75,7 @@ void BikeAudio::run(){
 }
 HRESULT BikeAudio::capture(){
     float gain=hapticGain();
-    if(gain<=0)return S_FALSE;
+    if(gain<=0 && !onFoot.load())return S_FALSE;
     auto refresh=GetTickCount64()+1000;
     AUDIOCLIENT_ACTIVATION_PARAMS params{};
     params.ActivationType=AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
@@ -113,7 +114,7 @@ HRESULT BikeAudio::capture(){
     while(enabled.load()){
         if(GetTickCount64()>=refresh){
             gain=hapticGain();
-            if(gain<=0)break;
+            if(gain<=0 && !onFoot.load())break;
             refresh=GetTickCount64()+1000;
         }
         DWORD event=WaitForMultipleObjects(3,events,FALSE,1000);
@@ -135,7 +136,7 @@ HRESULT BikeAudio::capture(){
             if(FAILED(hr=stream->ReleaseBuffer(count)))return hr;
             if(updated && enabled.load()){
                 for(auto& side:frame.side)side.amplitude=std::min(.9f,side.amplitude*gain);
-                publish(frame,S_OK);
+                publish(frame,S_OK,bass.lowBand);
             }
         }
         if(FAILED(hr))return hr;

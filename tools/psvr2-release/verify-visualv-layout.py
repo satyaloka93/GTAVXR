@@ -2,7 +2,9 @@
 
 Supply the original OIV, the 31-slot Suite recipe, the installed Suite data
 directory and a directory with the retail common/data and x64/textures trees.
-Print a candidate inventory. Never write the executable, mod library or game.
+Print a candidate inventory. With --extended check the complete v3 ZIP
+independently against the OIV, retail files and runtime shader blobs.
+Never write the executable, mod library or game.
 """
 import argparse
 from collections import Counter
@@ -87,11 +89,53 @@ def inventory(args):
     return result
 
 
+def verify_extended(args, rows):
+    # Match the source archive independently of Suite's compiled-in inventory.
+    existing = {row["path"] for row in rows}
+    root = "content/update.rpf/"
+    with zipfile.ZipFile(args.oiv) as oiv:
+        for name in sorted(oiv.namelist()):
+            if not name.startswith(root) or name.endswith(("/", "playerswitch.meta", ".bik")):
+                continue
+            path = PREFIX + name[len(root):].replace("x64/", "platform/")
+            if path in existing:
+                continue
+            data = oiv.read(name)
+            if name.endswith("/firefx.dat"):
+                # Legacy reads the version before enabling comment handling.
+                lines = data.splitlines(keepends=True)
+                require(lines[2].strip() == b"1.00" and all(line.startswith(b"#") for line in lines[:2]), name)
+                data = lines[2] + b"".join(lines[:2] + lines[3:])
+            if name.endswith("/skydome.ytd"):
+                require(struct.unpack_from("<4sI", data) == (b"RSC7", 13), name)
+            if name.endswith("/v_clouds.rpf"):
+                require(data[:4] == b"7FPR", name)
+            rows.append(dict(path=path, source="visualv", bytes=len(data),
+                             sha256=sha256(data).hexdigest().upper(), previous_bytes=None))
+    require(len(rows) == 55, "wrong extended inventory")
+    with zipfile.ZipFile(args.extended) as archive:
+        manifest = "gtavxr-native-graphics.json"
+        require(Counter(archive.namelist()) == Counter([manifest] + [r["path"] for r in rows]), "ZIP members")
+        require(archive.getinfo(manifest).file_size <= 1 << 20, "manifest size")
+        pack = json.loads(archive.read(manifest))
+        require(pack["schema"] == "gtavxr-native-graphics-v3" and pack["id"] == "visualv-1-630-original"
+                and pack["family"] == "visualv" and len(pack["files"]) == len(rows), "v3 manifest")
+        for row, entry in zip(rows, pack["files"]):
+            path = row["path"]
+            require(all(entry[k] == row[k] for k in ("path", "bytes", "sha256")), "manifest " + path)
+            require(archive.getinfo(path).file_size == row["bytes"] and
+                    sha256(archive.read(path)).hexdigest().upper() == row["sha256"], "content " + path)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("exe", "oiv", "recipe", "suite", "retail"):
         parser.add_argument("--" + key, type=Path, required=True)
-    rows = inventory(parser.parse_args())
+    parser.add_argument("--extended", type=Path, help="check a locally generated v3 ZIP")
+    args = parser.parse_args()
+    rows = inventory(args)
+    if args.extended:
+        verify_extended(args, rows)
     print(json.dumps(dict(runtime=BASELINE, sources=Counter(r["source"] for r in rows),
-                          changed_lengths=sum(r["previous_bytes"] != r["bytes"] for r in rows),
+                          changed_lengths=sum(r["previous_bytes"] != r["bytes"] for r in rows[:31]),
                           files=rows), indent=2))

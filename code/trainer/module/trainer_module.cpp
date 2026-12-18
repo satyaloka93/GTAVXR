@@ -249,7 +249,60 @@ static bool timePage(void*,Transport&){
  memcpy(&currentTimescale,&value,sizeof(currentTimescale));sub::TimeMenu();return true;
 }
 static void showActionMessage(const char*text){copy(actionMessage,sizeof(actionMessage),localized(text,appearance.language));actionMessageUntil=currentInput.milliseconds+2500;}
-static bool weatherPage(void*,Transport&m){if(!weather.page(m,CloudsPage))showActionMessage("Weather change rejected; current state was preserved.");return true;}
+#ifdef GTAVXR_PSVR2_TRAINER
+static constexpr gx_bike_settings::Setting stereoThunder{L"StereoThunder",0,1,1,1,L"Haptics"};
+static constexpr gx_bike_settings::Setting rainTaps{L"SenseRainTaps",0,1,1,1,L"Haptics"};
+static bool& rainEnabled(){
+ static bool enabled=gx_bike_settings::read(rainTaps)!=0;
+ return enabled;
+}
+static bool& thunderEnabled(){
+ static bool enabled=gx_bike_settings::read(stereoThunder)!=0;
+ return enabled;
+}
+static int nativeWeatherOptions(){
+ using Read=int (__cdecl*)();
+ const auto bridge=GetModuleHandleW(L"gtavxr_native_openxr.dll");
+ const auto read=bridge ? reinterpret_cast<Read>(GetProcAddress(bridge,"GtavxrWeatherOptions1")) : nullptr;
+ return read ? read() : -1;
+}
+static void refreshThunder(bool force=false){
+ static ULONGLONG next=0;
+ const auto now=GetTickCount64();
+ if(!force && now<next)return;
+ next=now+250;
+ const auto bridge=GetModuleHandleW(L"gtavxr_native_openxr.dll");
+ using Publish=void (__cdecl*)(int);
+ const auto publish=bridge ? reinterpret_cast<Publish>(GetProcAddress(bridge,"GtavxrStereoThunder1")) : nullptr;
+ if(publish){
+  const int wet=weather.precipitation();
+  // 1 = shape thunder, 2 = suppress it, 4 = request Sense rain.
+  const int flags=nativeWeatherOptions();
+  const bool enabled=flags<0 ? thunderEnabled() : (flags&1)!=0;
+  const bool taps=flags<0 ? rainEnabled() : (flags&2)!=0;
+  publish((wet==2 ? (enabled?1:2) : 0) | (wet && enabled && taps?4:0));
+ }
+}
+static void weatherToggle(Transport& m,const char* label,const gx_bike_settings::Setting& setting,bool& enabled){
+ if(m.add(label,ToggleRow,enabled?"ON":"OFF",-1,0,Psvr2Setting) && m.event()==Accept){
+  if(gx_bike_settings::write(setting,!enabled)){
+   enabled=!enabled;
+   m.rows.back().value=enabled?"ON":"OFF";
+   refreshThunder(true);
+  }else showActionMessage("Could not save weather haptics.");
+ }
+}
+#endif
+static bool weatherPage(void*,Transport&m){
+ if(!weather.page(m,CloudsPage))showActionMessage("Weather change rejected; current state was preserved.");
+#ifdef GTAVXR_PSVR2_TRAINER
+ if(nativeWeatherOptions()<0){
+  weatherToggle(m,"Weather Haptics",stereoThunder,thunderEnabled());
+  weatherToggle(m,"PSVR2 Rain Taps",rainTaps,rainEnabled());
+ }
+#endif
+ return true;
+}
 static bool cloudsPage(void*,Transport&m){if(!weather.clouds(m))showActionMessage("Cloud change rejected; current state was preserved.");return true;}
 static const char*modelGroupName(unsigned group){const char*names[]={"Player","Story Models","Cutscene Models","Multiplayer Models","Animals",
  "Ambient Females","Ambient Males","Gang Female","Gang Males","Scenario Females","Scenario Males","Story Scenario Females","Story Scenario Males","Others"};return group<14?names[group]:"Others";}
@@ -506,6 +559,7 @@ static void routine(void*){
    vehicleCustoms.tick();vehicleSpawner.tick();
    if(!weaponOptions.tick()){weaponOptions.suspend();showActionMessage("Weapon effect paused: native operation unavailable.");}
 #ifdef GTAVXR_PSVR2_TRAINER
+   refreshThunder();
    psvr2Throw.tick(currentInput.visible!=0);
 #endif
    if(!teleportPages.tick())showActionMessage("Teleport incomplete; native state was preserved where possible.");

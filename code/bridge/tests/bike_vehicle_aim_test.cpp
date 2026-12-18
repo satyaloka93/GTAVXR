@@ -377,6 +377,133 @@ struct HapticTestRuntime {
         sample(9,30,false,false);sample(10,30.2,false,true);
         ::check(std::abs(grip.local[1].qy-std::sin(15.1*.01745329252))<1e-6,"scope remained active on exit");
     }
+    static void landingReplay(){
+        using namespace gx_bike;
+        for(auto source:{DrivingSource::Stereo,DrivingSource::Revs,DrivingSource::Silent}){
+            for(unsigned held:{1u,2u,3u}){
+                Landing jump;
+                const BassFrame stereo{{{.18f,62},{.24f,95}}};
+                const auto road=drivingFrame(source,stereo,.6f,.4f,1,held);
+                auto sample=[&](uint64_t t,float gain=1.f){
+                    auto out=road;jump.apply(out,t,gain);return out;
+                };
+                jump.update(1,100,0,0,held,100);
+                jump.update(1,140,1,1,held,140);
+                ::check(!jump.update(1,180,0,0,held,180) && !jump.landed,"short bump produced a landing");
+                for(uint64_t t=200;t<600;t+=40){
+                    jump.update(1,t,1,t>400?-9.f:1.f,held,t);
+                    auto muted=sample(t);
+                    ::check(!muted.side[0].amplitude && !muted.side[1].amplitude,"airborne road noise");
+                }
+                ::check(jump.update(1,600,0,0,held,600),"missing touchdown");
+                ::check(!jump.update(1,600,0,0,held,612),"repeated telemetry retriggered landing");
+                auto hit=sample(615),gap=sample(668),rebound=sample(710),rest=sample(820),disabled=sample(615,0);
+                for(unsigned h=0;h<2;++h){
+                    ::check(rest.side[h].amplitude==road.side[h].amplitude &&
+                            disabled.side[h].amplitude==road.side[h].amplitude,"road or mute lost after landing");
+                    if(held&(1u<<h))
+                        ::check(hit.side[h].amplitude>.7f && gap.side[h].amplitude==0 &&
+                                rebound.side[h].amplitude>.2f && rebound.side[h].amplitude<hit.side[h].amplitude,
+                                "missing suspension thud/gap/rebound");
+                    else ::check(!hit.side[h].amplitude && !rebound.side[h].amplitude,"impact on released hand");
+                }
+                const auto hard=jump.strength;
+                jump.update(1,640,1,-2,held,640);
+                jump.update(1,720,1,-2,held,720);
+                ::check(!jump.update(1,780,0,0,held,780),"landing chatter");
+                jump.update(1,900,1,-2,held,900);jump.update(1,980,1,-2,held,980);
+                ::check(jump.update(1,1040,0,0,held,1040) && jump.strength<hard,"soft drop strength");
+                jump.update(1,1080,1,-4,held,1080);jump.update(1,1180,1,-4,held,1180);
+                ::check(!jump.update(2,1260,0,0,held,1260) && !jump.airborne(),"vehicle change replayed impact");
+                jump.update(2,1300,1,-8,held,1300);jump.update(2,1400,1,-8,held,1400);
+                ::check(!jump.update(2,1400,1,-8,held,1570) && !jump.airborne(),"stale telemetry held air mute");
+                jump.update(2,1600,1,-8,held,1600);jump.update(2,1680,1,-8,held,1680);
+                ::check(!jump.update(2,1750,0,0,0,1750) && !jump.landed,"ungripped landing");
+            }
+        }
+        std::puts("PASS vehicle airborne mute, grip ownership, speed-scaled rebound, stale input and chatter");
+    }
+    static void stormReplay(){
+        using namespace gx_bike;
+        gx_storm::publish(100,gx_storm::Thunder|gx_storm::RainTaps);
+        ::check(gx_storm::current(999)==5 && !gx_storm::current(1000),"stale storm signal");
+        gx_storm::publish(100,gx_storm::MuteThunder);
+        ::check(gx_storm::current(120)==gx_storm::MuteThunder,"weather off did not mute thunder");
+        gx_storm::publish(200,0);
+        BassFrame mix{{{.36f,62},{.06f,80}}};
+        for(int hz:{72,90,120}){
+            gx_storm::Rumble storm;
+            ::check(!storm.sample(90,false,{},3,1),"silent gamepad pulse produced thunder");
+            for(int n=0;n<=hz/4;++n){
+                ::check(storm.sample(100+1000*n/hz,false,mix,3,1),"missing stereo roll");
+                auto& side=storm.output.side;
+                ::check(side[0].amplitude>side[1].amplitude*2 && side[0].amplitude<=.080f &&
+                    side[1].amplitude>0 && side[0].hz==62 && side[1].hz==80,"incorrect stereo envelope");
+            }
+            auto level=storm.output.side[0].amplitude;
+            ::check(storm.sample(410,false,{},3,1) && storm.output.side[0].amplitude<level*.5f &&
+                    storm.output.side[0].amplitude>0,"thunder did not roll off");
+            for(int n=1;n<=hz/2;++n)storm.sample(410+1000*n/hz,false,{},3,1);
+            ::check(!storm.active,"thunder failed to expire");
+            std::swap(mix.side[0],mix.side[1]);
+            ::check(storm.sample(950,false,mix,3,1) &&
+                storm.output.side[0].amplitude<storm.output.side[1].amplitude,"right pan failed");
+            std::swap(mix.side[0],mix.side[1]);
+            ::check(!storm.sample(960,false,mix,3,0) && !storm.output.side[0].amplitude &&
+                !storm.output.side[1].amplitude,"muted thunder still vibrated");
+            ::check(storm.sample(970,true,mix,3,1),"vehicle roll missing");
+            BassFrame road=mix;
+            storm.mixRoad(road);
+            ::check(road.side[0].amplitude<.36f && road.side[1].amplitude==.06f,
+                "driving peak control changed quiet channel");
+            ::check(storm.sample(980,true,mix,2,1) && !storm.output.side[0].amplitude,"released grip retained storm");
+            ::check(!storm.sample(990,true,mix,0,1),"ungripped storm");
+            road={{{.6f,116},{.4f,140}}};
+            storm.sample(1000,true,mix,3,1);
+            storm.mixRoad(road);
+            ::check(road.side[0].amplitude==.6f && road.side[1].amplitude==.4f,"upper engine lost strength");
+            ::check(!storm.sample(1200,true,{},3,1),"stale roll");
+        }
+        Session test{L"Local\\GTAVXR.OfflineStorm"};
+        auto& a=test.actions;
+        a.synced=true;a.activeMask=3;
+        a.hands[0]=1;a.hands[1]=2;a.session=(XrSession)1;a.rumble=(XrAction)1;
+        a.applyHaptic=apply;a.stopHaptic=stop;
+        gx_storm::Rumble storm;
+        storm.sample(100,false,mix,3,1);
+        ::check(gx_haptic::stereo(a,test.senseBridge,storm.output,3) && pulses[0]==1 && pulses[1]==1 &&
+            last[0].amplitude>last[1].amplitude && last[0].frequency==62 && last[1].frequency==80,
+            "per-hand OpenXR thunder submission");
+        a.recoilUntil[1]=GetTickCount64()+120;
+        a.nextAudio[0]=a.nextAudio[1]=0;
+        a.audio_rumble(storm.output);
+        ::check(pulses[0]==2 && pulses[1]==1,"storm overrode recoil");
+        a.recoilUntil[1]=0;
+        for(auto signal : {storm.output,mix,engineRevs(.87f,.63f,1),BassFrame{{{.94f,86},{.94f,86}}},BassFrame{}}){
+            for(unsigned held : {3u,1u,2u,0u}){
+                auto& sense=test.senseBridge;
+                auto expected=signal.forGrips(held);
+                sense.active=true;sense.frame={};
+                const auto before=a.continuousApplications;
+                ::check(gx_haptic::stereo(a,sense,signal,held) && a.continuousApplications==before,
+                        "Sense duplicated audio on XR");
+                sense.active=false;
+                a.nextAudio[0]=a.nextAudio[1]=0;
+                ::check(gx_haptic::stereo(a,sense,signal,held),"OpenXR fallback rejected audio");
+                for(unsigned h=0;h<2;++h){
+                    const auto& side=expected.side[h];
+                    ::check(std::abs(sense.frame.level[h]*.001f-side.amplitude)<.00051f &&
+                        std::abs(float(sense.frame.hz[h])-side.hz)<=.5f,"Sense strength or pitch changed");
+                    ::check(side.amplitude ? a.rumbling[h] && last[h].amplitude==side.amplitude &&
+                        last[h].frequency==side.hz : !a.rumbling[h],"OpenXR fallback attenuated or leaked audio");
+                }
+            }
+        }
+        std::puts("PASS Sense to OpenXR handoff, stereo road, revs, landing, silence and grip isolation");
+        a.stop_rumble();
+        for(int i=0;i<2;++i){pulses[i]=stops[i]=0;last[i]={};}
+        std::puts("PASS storm pan, decay, grip, OpenXR frequency and recoil priority at 72/90/120 Hz");
+    }
     static void run(){
         try{scopeReplay();}catch(const std::exception& e){::check(false,e.what());}
         Session xr{L"Local\\GTAVXR.OfflineAimReplay"};
@@ -636,6 +763,8 @@ struct HapticTestRuntime {
 int main(int argc,char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     const bool quest=argc==2 && std::string(argv[1])=="quest";
+    native_xr::HapticTestRuntime::landingReplay();
+    native_xr::HapticTestRuntime::stormReplay();
     native_xr::HapticTestRuntime::run();
     using namespace native_xr;
     using namespace gx_eye_chain;

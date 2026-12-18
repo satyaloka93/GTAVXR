@@ -1273,7 +1273,45 @@ public class GtavxrPsvr2Crouch : Script
     static extern void GtavxrDrivingEngine1(int vehicle,int radio,float rpm,float throttle);
     [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
     static extern int GtavxrDrivingEngine2(int vehicle,int radio,float rpm,float throttle,int gear);
-    bool extendedMotor=true,wantGear;
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern int GtavxrDrivingEngine4(int vehicle,int radio,float rpm,float throttle,int gear,int inAir,float velocityZ);
+    bool airMotor=true,extendedMotor=true,wantGear,wantRpm;
+    [DllImport("gtavxr_native_openxr.dll",CallingConvention=CallingConvention.Cdecl)]
+    static extern int GtavxrRainExposure1(float level,int bike);
+    bool rainExport=true,rainPending;
+    ShapeTestHandle rainProbe;
+    int rainNext,rainPed,rainVehicle;
+    float rainDepth;
+    void ReportRain(Ped p,int vehicle,int bike,int now){
+        if(!rainExport)return;
+        try{
+            // Poll a pending overhead trace once per script sample. Never wait for geometry.
+            if(rainPending){
+                ShapeTestResult result;
+                int status=(int)rainProbe.GetResult(out result);
+                if(status==1)return;
+                rainPending=false;
+                bool exposed=status==2 && !result.DidHit && p!=null && p.Handle==rainPed && vehicle==rainVehicle;
+                GtavxrRainExposure1(exposed ? rainDepth : 0,bike);
+            }
+            if(unchecked(now-rainNext)<0 && rainNext!=0)return;
+            rainNext=unchecked(now+200);
+            if(GtavxrRainExposure1(-1,bike)==0)return;
+            // Leave closed vehicles, swimming and interiors silent.
+            rainDepth=Function.Call<float>(Hash.GET_RAIN_LEVEL);
+            if(!(rainDepth>.025f) || p==null || !p.Exists() || !p.IsAlive || (vehicle!=0 && bike==0) ||
+               Function.Call<int>(Hash.GET_INTERIOR_FROM_ENTITY,p)!=0 ||
+               Function.Call<bool>(Hash.IS_PED_SWIMMING,p)){
+                GtavxrRainExposure1(0,bike);return;
+            }
+            rainVehicle=vehicle;rainPed=p.Handle;
+            Vector3 from=p.Position+new Vector3(0,0,.60f);
+            rainProbe=ShapeTest.StartTestLOSProbe(from,from+new Vector3(0,0,45f),
+                (IntersectFlags)(1|16),p,(ShapeTestOptions)4);
+            rainPending=!rainProbe.IsRequestFailed;
+            if(!rainPending)GtavxrRainExposure1(0,bike);
+        }catch(EntryPointNotFoundException){rainExport=false;}
+    }
     void ReportMotor(int vehicle){
         if(!telemetryExport || (vehicle==0 && motorVehicle==null))return;
         if(vehicle==0 || motorVehicle==null || motorVehicle.Handle!=vehicle)
@@ -1281,8 +1319,20 @@ public class GtavxrPsvr2Crouch : Script
         // 255 is GTA's Radio Off station. Unknown stations and retunes use telemetry.
         bool radio=motorVehicle==null || Function.Call<int>(Hash.GET_PLAYER_RADIO_STATION_INDEX)!=255 ||
                    Function.Call<bool>(Hash.IS_RADIO_RETUNING);
-        float rpm=radio && motorVehicle!=null ? motorVehicle.CurrentRPM : 0;
-        float throttle=radio && motorVehicle!=null ? motorVehicle.Throttle : 0;
+        float rpm=(radio || wantRpm) && motorVehicle!=null ? motorVehicle.CurrentRPM : 0;
+        float throttle=(radio || wantRpm) && motorVehicle!=null ? motorVehicle.Throttle : 0;
+        if(airMotor){
+            try{
+                // Entity airborne state, not "all wheels" (false in a wheelie).
+                int air=motorVehicle==null ? -1 : motorVehicle.IsInAir ? 1 : 0;
+                float vz=air==1 ? motorVehicle.Velocity.Z : 0;
+                int requests=GtavxrDrivingEngine4(vehicle,radio ? 1 : 0,rpm,throttle,
+                    wantGear && motorVehicle!=null ? motorVehicle.CurrentGear : 0,air,vz);
+                wantGear=(requests&1)!=0;
+                wantRpm=(requests&2)!=0;
+                return;
+            }catch(EntryPointNotFoundException){airMotor=false;}
+        }
         if(extendedMotor){
             try{wantGear=GtavxrDrivingEngine2(vehicle,radio ? 1 : 0,rpm,throttle,wantGear && motorVehicle!=null ? motorVehicle.CurrentGear : 0)!=0;return;}
             catch(EntryPointNotFoundException){extendedMotor=false;}
@@ -1837,6 +1887,7 @@ public class GtavxrPsvr2Crouch : Script
         // Keep vehicle reports and all other per-frame work running.
         if(!ApplyResultPress(stealthControls) && !missionFeet)ApplyFootMovement(p,state,stealthControls,now,ladder);
         else {nativeApproach=false;climb.Update(0,now,false,new Vector3(),false);sprint.Down(false,now);}
+        if (bridge)ReportRain(p,vehicle,driverBike,now);
         if (bridge)DrivingSample(now,vehicle,driverCar,driverBike);
         if (bridge){ReportMotor(driverCar!=0 ? driverCar : driverBike);ReportWheel(driverCar,p);SamplePicture(vehicle,driverCar,p);}
         if (bridge) ReportBikePhone(driverBike,p);

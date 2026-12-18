@@ -13,9 +13,9 @@ using Microsoft.Win32;
 internal static class MvgaSetup {
 #if VISUALV
     public const string Label="GTAVXR  |  VisualV 1.0.630";
-    public const string Title="VisualV 1.0.630 (Original textures)",Restore="Disable VisualV",
+    public const string Title="VisualV 1.0.630 (Extended VR)",Restore="Disable VisualV",
         ChooseProfile="Choose the profile where you want VisualV enabled",
-        SelectFile="Choose VisualV.oiv or the GTAVXR Original textures ZIP.",
+        SelectFile="Choose VisualV.oiv or the GTAVXR Extended ZIP.",
         Lighting="Enabling VisualV turns off MVGA and the older native VisualV in this profile.",
         Pattern="VisualV 1.0.630|*.oiv;*.zip";
 #else
@@ -26,7 +26,7 @@ internal static class MvgaSetup {
         Lighting="Enabling MVGA deselects native VisualV here. Lighting affects all MVGA profiles.",
         Pattern="Original MVGA archive|*.zip";
 #endif
-    const string Release="9A91AB4EF50ADBDA3242EDB9E62E1331E54F3AEC486B6155058E8A1C73AD1904";
+    const string Release="AB114A405E9882E60EF725BCC01B656374D4E24ABF310A04179D2CC4F4C7B255";
     const string Stock="83469B72C10F2D35F9F6025C4E31C75AE7632E413165B46343749DE5A31FFF7C";
     public static readonly string Local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     public static readonly string Here=AppDomain.CurrentDomain.BaseDirectory;
@@ -70,7 +70,7 @@ internal static class MvgaSetup {
         var data=File.ReadAllBytes(path);
         string hash=Hash(data);
         if(hash==Stock){
-            if(explicitChoice)throw new InvalidOperationException("Upstream is active. Switch to PSVR2.11 and try again.");
+            if(explicitChoice)throw new InvalidOperationException("Upstream is active. Switch to PSVR2.12 and try again.");
             return false;
         }
         if(hash!=Release){
@@ -86,7 +86,7 @@ internal static class MvgaSetup {
                 if(!probe.GetManifestResourceNames().Contains("GtavxrSuite.Psvr2.gtavxr_native_openxr.dll") ||
                    probe.GetType("GtavxrSuite.Psvr2Release")==null)return false;
             }catch(BadImageFormatException){return false;}
-            var message="This is a custom build. Setup will run code from the launcher you selected. Continue only if you trust this build and it supports PSVR2.11 lighting.\n\n"+path+"\nSHA-256  "+hash;
+            var message="This is a custom build. Setup will run code from the launcher you selected. Continue only if you trust this build and it supports PSVR2.12 lighting.\n\n"+path+"\nSHA-256  "+hash;
             if(MessageBox.Show(message,Label,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return false;
 #endif
@@ -105,7 +105,7 @@ internal static class MvgaSetup {
         return true;
     }
     static bool Locate(){
-        const string hint="Select your PSVR2.11 GTAVXR.exe (the Target of your usual shortcut).";
+        const string hint="Select your PSVR2.12 GTAVXR.exe (the Target of your usual shortcut).";
         if(Launcher!=null){
             if(!Choose(Path.GetFullPath(Launcher),true))throw new InvalidDataException(hint);
             return true;
@@ -116,10 +116,10 @@ internal static class MvgaSetup {
         }
         if(Mode!="gui")throw new InvalidDataException(hint);
         for(;;){
-            var p=Browse(hint,"PSVR2.11 launcher|GTAVXR.exe");
+            var p=Browse(hint,"PSVR2.12 launcher|GTAVXR.exe");
             if(p==null)return false;
             if(Choose(p,true))return true;
-            MessageBox.Show("This is not the published PSVR2.11 launcher. Use the PSVR2.11 switcher first, or select a different installation.",Label);
+            MessageBox.Show("This is not the published PSVR2.12 launcher. Use the PSVR2.12 switcher first, or select a different installation.",Label);
         }
     }
     public static string Downloads(){
@@ -132,7 +132,7 @@ internal static class MvgaSetup {
         string downloads=Downloads();
         foreach(var folder in new[]{Here,downloads,Path.Combine(downloads,"GTAMODS")}){
 #if VISUALV
-            string[] names={"VisualV-1.0.630-GTAVXR-Original.zip","VisualV.oiv"};
+            string[] names={"VisualV-1.0.630-GTAVXR-Extended.zip","VisualV.oiv"};
 #else
             string[] names={"Make Visuals Great Again - v2.65.zip"};
 #endif
@@ -204,10 +204,15 @@ internal sealed class MvgaWindow:Form {
         profiles.SetBounds(20,149,627,32);
         foreach(var p in lib.Profiles)profiles.Items.Add(p.Value+"   ("+p.Key+")");
         profiles.SelectedIndex=lib.Profiles.FindIndex(p=>p.Key==lib.Selected);
+#if VISUALV
+        Row(lib.Installed?"Browse to update the shared card, or leave blank to reuse it.":MvgaSetup.SelectFile,196);
+        zip.Text=MvgaSetup.Archive??(lib.Installed?"":MvgaSetup.FindArchive()??"");
+#else
         Row(lib.Installed?"Setup will verify and reuse the installed files.":MvgaSetup.SelectFile,196);
-        zip.SetBounds(20,224,516,30);browse.SetBounds(542,222,105,31);
         browse.Enabled=zip.Enabled=!lib.Installed;
         zip.Text=lib.Installed?"Using the existing Suite card":MvgaSetup.Archive??MvgaSetup.FindArchive()??"";
+#endif
+        zip.SetBounds(20,224,516,30);browse.SetBounds(542,222,105,31);
         browse.Click+=(s,e)=>{
             var file=MvgaSetup.Browse(MvgaSetup.SelectFile,MvgaSetup.Pattern);
             if(file!=null)zip.Text=file;
@@ -235,14 +240,23 @@ internal sealed class MvgaWindow:Form {
         status.Text=Id==null?"Choose a profile to continue.":library.Description(Id);
     }
     void Apply(string mode){
-        if(mode=="install" && zip.Enabled && String.IsNullOrWhiteSpace(zip.Text)){
+        if(mode=="install" && !library.Installed && String.IsNullOrWhiteSpace(zip.Text)){
             browse.PerformClick();if(String.IsNullOrWhiteSpace(zip.Text))return;
         }
+#if VISUALV
+        if(mode=="install" && library.Installed && !String.IsNullOrWhiteSpace(zip.Text) &&
+           MessageBox.Show(this,"Replace the VisualV files for every profile using this card? Only the selected profile will change which mods are enabled.",
+               MvgaSetup.Label,MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+#endif
         try{
             UseWaitCursor=true;status.Text="Checking the library and lighting files...";Refresh();
             string message=library.Perform(mode,Id,zip.Text.Trim().Trim('"'));
             RefreshStatus();
+#if VISUALV
+            if(mode=="install")zip.Clear();
+#else
             if(library.Installed){zip.Enabled=browse.Enabled=false;zip.Text="Using the existing Suite card";}
+#endif
             MessageBox.Show(this,message,MvgaSetup.Label,MessageBoxButtons.OK,MessageBoxIcon.Information);
         }catch(Exception ex){
             RefreshStatus();

@@ -1,14 +1,14 @@
-# Optional MVGA setup for GTAVXR PSVR2.11
+# Optional MVGA setup for GTAVXR PSVR2.12
 
-This installer works with GTA V Legacy Story Mode on Windows and the PSVR2.11 fork, including Quest through OpenXR. Skip it if you do not want Make Visuals Great Again (MVGA).
+This installer works with GTA V Legacy Story Mode on Windows and the PSVR2.12 fork, including Quest through OpenXR. Skip it if you do not want Make Visuals Great Again (MVGA).
 
 Enabling MVGA clears the two native VisualV selections in that profile. Disable any other graphics imports manually.
 
 ## What you need
 
-- Finish GTAVXR 1.0.5 setup, switch to PSVR2.11 and open Suite once to create or select a profile.
+- Finish GTAVXR 1.0.5 setup, switch to PSVR2.12 and open Suite once to create or select a profile.
 - If Suite already has the native **Make Visuals Great Again** card, no archive is needed.
-- Otherwise, obtain **Make Visuals Great Again - v2.65.zip** separately. Keep it zipped. The installer contains no MVGA or Rockstar assets and does not download the mod. The original README designates Darkmyre as the host and requires permission to redistribute. We could not verify a working author download. If you do not have a copy, skip this optional step. All other PSVR2.11 features work without it.
+- Otherwise, obtain **Make Visuals Great Again - v2.65.zip** separately. Keep it zipped. The installer contains no MVGA or Rockstar assets and does not download the mod. The original README designates Darkmyre as the host and requires permission to redistribute. We could not verify a working author download. If you do not have a copy, skip this optional step. All other PSVR2.12 features work without it.
 
 ## Install
 
@@ -30,5 +30,5 @@ Setup imports or reuses the 31 native resources and builds the lighting adjustme
 
 - **Wrong ZIP** means the installer could not verify the original 2.65 package. It accepts a repack only if it contains the exact supported OIV. The original ZIP SHA-256 is `5ED85D065A68584353C3E42F1DC67928584CBEA22A822E45EAE57FD24B0A8C0C`.
 - **Missing game or profile** means you should complete Suite setup and select the Legacy game folder before opening this tool again.
-- **Upstream active** means you need to use the switcher to select PSVR2.11. Setup never switches launchers. Only approve a custom development launcher if you trust the build.
+- **Upstream active** means you need to use the switcher to select PSVR2.12. Setup never switches launchers. Only approve a custom development launcher if you trust the build.
 - **Success but no visual change** means you should first verify the same profile is active in the fork. Open setup again and check for **enabled** and **configured**.
